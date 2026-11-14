@@ -10,7 +10,9 @@ import os
 from pathlib import Path
 import re
 import shlex
+import socket
 import subprocess
+import threading
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -27,6 +29,16 @@ CURL_DIRECT = Path.home() / '.local' / 'bin' / 'curl-direct'
 # What "Discord works" means for the tuner: TLS through to these hosts on the direct path.
 CHECKS = ['https://discord.com/api/v9/gateway', 'https://gateway.discord.gg',
           'https://cdn.discordapp.com', 'https://media.discordapp.net', 'https://updates.discord.com']
+# Voice: the client keeps a WebSocket to wss://c-<dc>-<id>.discord.media on a Cloudflare alt port
+# (2053/2083/2087/2096/8443). The DPI lets the TLS handshake through and then freezes the
+# connection after ~16 KB: heartbeats go unanswered, Discord reconnects in a loop and voice never
+# settles (renderer_js.log: [HEARTBEAT ACK TIMEOUT]). A plain HTTPS check can't see this, so the
+# voice check pulls VOICE_REQUESTS small pages (~60 KB) over ONE connection to a live voice host.
+DISCORD_LOGS = Path.home() / '.config' / 'discord' / 'logs'
+VOICE_RE = re.compile(r'wss://(c-[a-z0-9-]+\.discord\.media):(\d+)/')
+VOICE_REQUESTS = 12
+VOICE_HOSTS = 2
+CONFIRM = 2        # a strategy is chosen only if the full check passes this many times in a row
 
 
 def state_path(state):
@@ -118,12 +130,58 @@ def run(state):
     os.execv(NFQWS, [str(NFQWS), f'--qnum={QUEUE}', f'--dpi-desync-fwmark={MARK:#x}', *args])
 
 
-def check(timeout=5):
-    """Hosts from CHECKS that complete TLS on the direct path; run in parallel."""
+def voice_hosts(limit=VOICE_HOSTS):
+    """Voice servers Discord used lately, newest first, that still resolve ('host:port')."""
+    found = []
+    for log in ('renderer_js.log', 'renderer_js.old.log'):
+        try:
+            text = (DISCORD_LOGS / log).read_text(errors='replace')
+        except OSError:
+            continue
+        for host, port in reversed(VOICE_RE.findall(text)):
+            target = f'{host}:{port}'
+            if target in found or any(f.startswith(host + ':') for f in found):
+                continue
+            try:
+                socket.getaddrinfo(host, int(port), socket.AF_INET, socket.SOCK_STREAM)
+            except OSError:
+                continue  # voice hosts are short-lived
+            found.append(target)
+            if len(found) == limit:
+                return found
+    return found
+
+
+def voice_check(target, timeout=8):
+    """Does a connection to a voice host survive past the DPI's ~16 KB freeze?"""
+    args = [str(CURL_DIRECT), '-4', '-s', '-m', str(timeout), '-w', '%{stderr}%{http_code}\n']
+    for i in range(VOICE_REQUESTS):
+        args += ['-o', '/dev/null', f'https://{target}/?{i}']
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        _, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        _, err = proc.communicate()
+    return sum(code not in ('', '000') for code in err.split()) == VOICE_REQUESTS
+
+
+def check(timeout=5, voice=None):
+    """Hosts from CHECKS that complete TLS on the direct path, plus the voice freeze check
+    ('voice host:port' keys); all in parallel."""
     procs = {url: subprocess.Popen([str(CURL_DIRECT), '-s', '-o', '/dev/null', '-m', str(timeout), url],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
              for url in CHECKS}
-    return {url: p.wait() == 0 for url, p in procs.items()}
+    voice = voice_hosts() if voice is None else voice
+    results = {}
+    threads = [threading.Thread(target=lambda t=t: results.__setitem__(f'voice {t}', voice_check(t)))
+               for t in voice]
+    for t in threads:
+        t.start()
+    out = {url: p.wait() == 0 for url, p in procs.items()}
+    for t in threads:
+        t.join()
+    return out | results
 
 
 def restart():
@@ -136,26 +194,39 @@ def active():
 
 
 def tune(state, progress=print, names=None):
-    """Try strategies until one opens every Discord host; keep the best one found."""
+    """Try strategies until one passes every check (HTTPS and voice) CONFIRM times in a row.
+
+    Order: the current strategy, then those that passed last time, then the rest. Voice hosts are
+    taken once from Discord's log so every strategy faces the same servers. Returns
+    (strategy, ok, of)."""
     data = load(state)
     original = data['strategy']
-    best, best_score = original, -1
-    names = names or [original] + [n for n in strategies() if n != original]  # keep a working one
+    known = [n for n in data.get('good', []) if n in strategies() and n != original]
+    names = names or [original] + known + [n for n in strategies() if n != original and n not in known]
+    voice = voice_hosts()
+    best, best_score, good = original, (-1, -1), []
+    of = len(CHECKS) + len(voice)
     for i, name in enumerate(names, 1):
         save(state, strategy=name)
         restart()
         time.sleep(1.5)
-        result = check()
-        score = sum(result.values())
-        progress({'index': i, 'total': len(names), 'strategy': name,
-                  'ok': score, 'of': len(result)})
-        if score > best_score:
-            best, best_score = name, score
-        if score == len(result):
+        for attempt in range(CONFIRM):
+            result = check(voice=voice)
+            ok = sum(result.values())
+            if ok < of:
+                break
+        voice_ok = sum(v for k, v in result.items() if k.startswith('voice '))
+        progress({'index': i, 'total': len(names), 'strategy': name, 'ok': ok, 'of': of,
+                  'voice': f'{voice_ok}/{len(voice)}', 'failed': [k for k, v in result.items() if not v]})
+        if (voice_ok, ok) > best_score:
+            best, best_score = name, (voice_ok, ok)
+        if ok == of:
+            good.append(name)
             break
-    save(state, strategy=best)
+    save(state, strategy=best, good=good + [n for n in known if n not in good],
+         voice_hosts=voice, tuned=time.strftime('%F %T'))
     restart()
-    return best, best_score
+    return best, best_score[1], of
 
 
 def save(state, **changes):

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Per-app VPN bypass for Happ on Omarchy.
+"""Per-app VPN bypass for Happ or NetBird on Omarchy.
 
-Own sing-box TUN sends chosen executables direct and everything else into Happ's
-local SOCKS. An nftables guard drops any other internet egress, also while Happ
-is closed or the VPN is down. `sudo omarchy_router.py install` sets it all up.
+Own sing-box TUN sends chosen executables direct and everything else into the
+local SOCKS of the chosen VPN client (Happ or NetBird). An nftables guard drops
+any other internet egress, also while the client is closed or the VPN is down.
+`sudo omarchy_router.py install` sets it all up.
 """
 import argparse
 import json
@@ -32,6 +33,18 @@ TAILSCALE_MARK, TAILSCALE_MASK = 0x80000, 0xff0000
 TAILSCALED = '/usr/bin/tailscaled'
 TAILNET = ['100.64.0.0/10', 'fd7a:115c:a1e0::/48']
 MAGICDNS = '100.100.100.100'
+# The VPN client behind the router: a local SOCKS5 that leads into the VPN, and the core process
+# whose own traffic (handshakes, control plane) must go direct and resolve names directly.
+# Both cores always go direct, so the other client can stay connected and switching only swaps
+# the SOCKS port. NetBird runs in netstack mode (NB_USE_NETSTACK_MODE, client 0.82): userspace
+# WireGuard with no routes, ip rules, nft tables or DNS changes of its own, only a SOCKS5 on
+# 127.0.0.1:1080 whose TCP and UDP go through the peer network and its exit node. Its kernel mode
+# would add ip rules at priority 105/110, ahead of ours, and take all traffic past the exceptions.
+UPSTREAMS = {
+    'happ': {'name': 'Happ', 'port': 10808, 'core': '/opt/happ/bin/core/xray'},
+    'netbird': {'name': 'NetBird', 'port': 1080, 'core': '/usr/bin/netbird'},
+}
+NETBIRD = 'netbird.service'
 ROUTER = 'omarchy-router.service'
 GUARD = 'omarchy-router-guard.service'
 BIN = Path('/usr/local/bin/omarchy-router')
@@ -70,7 +83,7 @@ WantedBy=multi-user.target
 '''
 
 ROUTER_UNIT = f'''[Unit]
-Description=Omarchy router: per-app VPN bypass in front of Happ
+Description=Omarchy router: per-app VPN bypass in front of Happ or NetBird
 Wants=network-online.target {GUARD}
 After=network-online.target {GUARD}
 
@@ -100,10 +113,30 @@ RestartSec=2
 WantedBy=multi-user.target
 '''
 
+NETBIRD_UNIT = f'''[Unit]
+Description=NetBird in netstack mode: SOCKS5 127.0.0.1:{UPSTREAMS['netbird']['port']} for omarchy-router
+Wants=network-online.target
+After=network-online.target {ROUTER}
+
+[Service]
+Environment=NB_USE_NETSTACK_MODE=true NB_SOCKS5_LISTENER_PORT={UPSTREAMS['netbird']['port']}
+ExecStart={UPSTREAMS['netbird']['core']} service run --log-file /var/log/netbird/client.log
+Restart=on-failure
+RestartSec=5
+ConfigurationDirectory=netbird
+LogsDirectory=netbird
+StateDirectory=netbird
+RuntimeDirectory=netbird
+
+[Install]
+WantedBy=multi-user.target
+'''
+
 SUDOERS = f'''{{user}} ALL=(root) NOPASSWD: /usr/bin/systemctl restart {ROUTER}, \\
     /usr/bin/systemctl start {GUARD} {ROUTER}, /usr/bin/systemctl stop {ROUTER} {GUARD}, \\
     /usr/bin/systemctl restart {zapret.SERVICE}, /usr/bin/systemctl start {zapret.SERVICE}, \\
-    /usr/bin/systemctl stop {zapret.SERVICE}
+    /usr/bin/systemctl stop {zapret.SERVICE}, /usr/bin/systemctl start {NETBIRD}, \\
+    /usr/bin/systemctl restart {NETBIRD}
 '''
 
 
@@ -147,6 +180,25 @@ def write(path, data):
 
 def rules_path(state):
     return state.with_name('rules.json')
+
+
+def upstream_path(state):
+    return state.with_name('upstream.json')
+
+
+def load_upstream(state=STATE):
+    """The chosen VPN client; Happ until the user picks another one."""
+    try:
+        name = json.loads(upstream_path(state).read_text()).get('upstream')
+    except (OSError, ValueError, AttributeError):
+        name = None
+    return name if name in UPSTREAMS else 'happ'
+
+
+def save_upstream(name, state=STATE):
+    if name not in UPSTREAMS:
+        raise ValueError(f'Неизвестный VPN-клиент: {name}')
+    write(upstream_path(state), {'upstream': name})
 
 
 def pattern(path):
@@ -226,9 +278,10 @@ def open_page():
     subprocess.run(['omarchy-launch-webapp', f'http://127.0.0.1:{web.PORT}/'])
 
 
-def config(rules_file, port=10808, core='/opt/happ/bin/core/xray', dns='1.1.1.1', dns_type='https',
+def config(rules_file, upstream='happ', port=None, core=None, dns='1.1.1.1', dns_type='https',
            core_dns='77.88.8.8'):
-    core = validate([core])
+    port = port or UPSTREAMS[upstream]['port']
+    core = validate([core] if core else [u['core'] for u in UPSTREAMS.values()])
     if not 1 <= port <= 65535:
         raise ValueError('Недопустимый порт SOCKS')
     rules = [{'port': 53, 'action': 'hijack-dns'},  # DNAT'd by auto_redirect; must precede the LAN rule
@@ -238,7 +291,7 @@ def config(rules_file, port=10808, core='/opt/happ/bin/core/xray', dns='1.1.1.1'
              {'rule_set': 'exceptions', 'outbound': 'direct'}]
     exceptions = {'type': 'local', 'tag': 'exceptions', 'format': 'source', 'path': str(rules_file)}
     return {
-        'log': {'level': 'info'},
+        'log': {'level': 'warn'},
         # Hijacked plain DNS goes through the VPN: direct 1.1.1.1:53 is censored on this network.
         # While the VPN is down, exceptions only reach hosts they have already resolved.
         # https, not udp/tcp: Throne hijacked port 53 itself and dropped the session after 10 s idle,
@@ -375,6 +428,13 @@ def install():
     subprocess.run(['nft', 'destroy', 'table', 'ip', 'zapret_nat'], capture_output=True)
     run('systemctl', 'enable', zapret.SERVICE)
     run('systemctl', 'restart', zapret.SERVICE)
+    if Path(UPSTREAMS['netbird']['core']).exists():  # optional second VPN client
+        unit = Path('/etc/systemd/system') / NETBIRD
+        if not unit.exists() or unit.read_text() != NETBIRD_UNIT:
+            unit.write_text(NETBIRD_UNIT)
+            run('systemctl', 'daemon-reload')
+            run('systemctl', 'enable', NETBIRD)
+            run('systemctl', 'restart', NETBIRD)
     import web
     unit = home / '.config' / 'systemd' / 'user' / WEB
     unit.parent.mkdir(parents=True, exist_ok=True)
@@ -393,16 +453,17 @@ def main():
     parser.add_argument('command', choices=['menu', 'off', 'list', 'export', 'install',
                                             'open', 'zapret-run', 'zapret-tune', 'zapret-check'])
     parser.add_argument('--state', type=Path, default=STATE)
-    parser.add_argument('--port', type=int, default=10808)
+    parser.add_argument('--port', type=int, help='SOCKS port instead of the chosen client\'s')
     args = parser.parse_args()
     if args.command == 'open':
         open_page()
     elif args.command == 'zapret-run':
         zapret.run(args.state)
     elif args.command == 'zapret-tune':
-        best, score = zapret.tune(args.state, progress=lambda p: print(
-            f'{p["index"]}/{p["total"]} {p["strategy"]}: {p["ok"]}/{p["of"]}', flush=True))
-        print(f'Выбрана {best}: {score}/{len(zapret.CHECKS)}')
+        best, score, of = zapret.tune(args.state, progress=lambda p: print(
+            f'{p["index"]}/{p["total"]} {p["strategy"]}: {p["ok"]}/{p["of"]}, голос {p["voice"]}'
+            + (f' (не прошли: {", ".join(p["failed"])})' if p['failed'] else ''), flush=True))
+        print(f'Выбрана {best}: {score}/{of}')
     elif args.command == 'zapret-check':
         print(json.dumps(zapret.check(), indent=2))
     elif args.command == 'menu':
@@ -416,7 +477,7 @@ def main():
             data = processes()
         else:  # ExecStartPre: rules.json follows exceptions.json even if it was edited by hand
             write(rules_path(args.state), rule_set(load(args.state)))
-            data = config(rules_path(args.state), args.port)
+            data = config(rules_path(args.state), load_upstream(args.state), args.port)
         print(json.dumps(data, ensure_ascii=False, indent=2))
 
 

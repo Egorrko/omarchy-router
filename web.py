@@ -22,7 +22,7 @@ PAGE = Path(__file__).resolve().parent / 'web.html'
 HOSTS = {f'127.0.0.1:{PORT}', f'localhost:{PORT}'}
 STATE = router.STATE
 LOCK = threading.Lock()   # one writer at a time for exceptions / zapret state
-TUNE = {'running': False, 'log': [], 'result': None, 'error': None}
+TUNE = {'running': False, 'log': [], 'result': None, 'error': None, 'reason': None}
 
 
 def is_active(unit):
@@ -46,6 +46,17 @@ def probe(argv, timeout=6):
     return {'ok': ok, 'ms': round((time.monotonic() - started) * 1000), 'detail': out[:80]}
 
 
+def installed(name):
+    return Path(router.UPSTREAMS[name]['core']).exists()
+
+
+def socks(name):
+    """The client's own SOCKS, past the router: is the VPN client itself up?"""
+    port = router.UPSTREAMS[name]['port']
+    return lambda: probe(['curl', '-s', '-m', '6', '--socks5-hostname', f'127.0.0.1:{port}',
+                          'https://ipinfo.io/ip'])
+
+
 def health():
     """Each layer on its own, so a failure names the layer instead of 'no internet'."""
     curl = ['curl', '-s', '-m', '6']
@@ -53,7 +64,7 @@ def health():
     checks = {}
     threads = {  # 'direct' goes out as an exception: proves the uplink without the VPN
         'direct': lambda: probe([direct, '-s', '-m', '6', 'https://ipinfo.io/ip']),
-        'happ': lambda: probe(curl + ['--socks5-hostname', '127.0.0.1:10808', 'https://ipinfo.io/ip']),
+        **{name: socks(name) for name in router.UPSTREAMS if installed(name)},
         'vpn': lambda: probe(curl + ['https://ipinfo.io/ip']),
         'discord': lambda: zapret.check(),
         'tailscale': tailscale,
@@ -88,6 +99,9 @@ def status():
     z = zapret.load(STATE)
     return {
         'guard': is_active(router.GUARD), 'router': is_active(router.ROUTER),
+        'upstream': router.load_upstream(STATE),
+        'upstreams': [{'id': k, 'name': u['name'], 'port': u['port'], 'installed': installed(k)}
+                      for k, u in router.UPSTREAMS.items()],
         'zapret': is_active(zapret.SERVICE),
         'strategy': z['strategy'], 'game_filter': z['game_filter'], 'strategies': zapret.strategies(),
         'exceptions': [{'path': p, 'name': name(p)} for p in paths],
@@ -110,16 +124,124 @@ def set_exceptions(change):
         router.save(change(paths), STATE)   # sing-box reloads rules.json itself: no blink
 
 
-def tune_job():
+def tune_job(reason=None):
     try:
-        TUNE.update(running=True, log=[], result=None, error=None)
+        TUNE.update(running=True, log=[], result=None, error=None, reason=reason)
         with LOCK:
-            best, score = zapret.tune(STATE, progress=TUNE['log'].append)
-        TUNE['result'] = {'strategy': best, 'ok': score, 'of': len(zapret.CHECKS)}
+            best, score, of = zapret.tune(STATE, progress=TUNE['log'].append)
+        TUNE['result'] = {'strategy': best, 'ok': score, 'of': of}
     except Exception as error:  # surfaced on the page
         TUNE['error'] = str(error)
     finally:
         TUNE['running'] = False
+
+
+def notify(text):
+    subprocess.run(['notify-send', '-a', 'omarchy-router', 'zapret', text], capture_output=True)
+
+
+def voice_watch(poll=2, window=120, cooldown=600):
+    """Self-tuning: follow Discord's log; when the voice socket freezes (two heartbeat timeouts
+    within `window` s) and the freeze check confirms it, pick another strategy. Discord resumes
+    the call by itself once the new strategy is in place."""
+    log = zapret.DISCORD_LOGS / 'renderer_js.log'
+    inode, pos, target, timeouts, last_tune = None, 0, None, [], 0.0
+    while True:
+        time.sleep(poll)
+        try:
+            st = log.stat()
+            if st.st_ino != inode or st.st_size < pos:   # first look, rotation or truncation
+                fresh = inode is None
+                inode, pos = st.st_ino, (st.st_size if fresh else 0)
+            with log.open('rb') as f:
+                f.seek(pos)
+                chunk = f.read()
+                pos = f.tell()
+        except OSError:
+            continue
+        now = time.monotonic()
+        for line in chunk.decode(errors='replace').splitlines():
+            if m := zapret.VOICE_RE.search(line):
+                target = f'{m[1]}:{m[2]}'
+            elif 'HEARTBEAT ACK TIMEOUT' in line:
+                timeouts.append(now)
+        timeouts = [t for t in timeouts if now - t < window]
+        if len(timeouts) < 2 or TUNE['running'] or now - last_tune < cooldown:
+            continue
+        timeouts.clear()
+        target = target or next(iter(zapret.voice_hosts(1)), None)  # started mid-call
+        if not target:
+            continue
+        if zapret.voice_check(target):
+            continue  # the path is fine: a hiccup, not the DPI
+        last_tune = now
+        notify(f'Голос Discord замерзает ({target}) — подбираю стратегию')
+        tune_job(reason=f'автоподбор: замерзает голос {target}')
+        r = TUNE['result']
+        notify(f'Ошибка подбора: {TUNE["error"]}' if TUNE['error'] else
+               f'Выбрана {r["strategy"].removesuffix(".bat")}: {r["ok"]}/{r["of"]}'
+               + ('' if r['ok'] == r['of'] else ' — полностью рабочей стратегии нет'))
+
+
+def netbird_state():
+    """'Daemon status: NeedsLogin' and the like, for an error the user can act on."""
+    try:
+        out = subprocess.run(['netbird', 'status'], text=True, capture_output=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    for line in out.splitlines():
+        if line.startswith(('Daemon status:', 'Management:')):
+            return line.split(':', 1)[1].strip()
+    return ''
+
+
+def works(fn, tries=3):
+    """The VPN may drop a share of connections; one success out of `tries` is enough."""
+    for _ in range(tries):
+        if fn()['ok']:
+            return True
+    return False
+
+
+def set_upstream(name):
+    """Swap the SOCKS behind the router without ever leaving the user offline: the new client must
+    reach the internet through its own SOCKS first, and if the router then cannot get out through
+    it, the previous client comes back. sing-box re-reads its config only on restart: a short
+    blink, open connections reconnect through the other client."""
+    if name not in router.UPSTREAMS:
+        raise ValueError('Неизвестный VPN-клиент')
+    client = router.UPSTREAMS[name]['name']
+    if not installed(name):
+        raise RuntimeError(f'{client} не установлен')
+    previous = router.load_upstream(STATE)
+    if name == previous:
+        return status()
+    if name == 'netbird' and not is_active(router.NETBIRD):
+        sudo_systemctl('start', router.NETBIRD)
+        time.sleep(3)
+    if not works(socks(name)):
+        why = ''
+        if name == 'netbird':
+            state = netbird_state()
+            why = (' — NetBird не авторизован: выполни `netbird up --management-url <сервер>`'
+                   if state in ('NeedsLogin', 'LoginFailed', 'SessionExpired') else
+                   f' (`netbird status`: {state})' if state else '') + \
+                  '; нужен и выходной узел в сети NetBird'
+        raise RuntimeError(f'{client} не выводит в интернет через свой SOCKS{why}. '
+                           f'Остаюсь на {router.UPSTREAMS[previous]["name"]}.')
+    with LOCK:
+        router.save_upstream(name, STATE)
+    if not is_active(router.ROUTER):
+        return status()
+    sudo_systemctl('restart', router.ROUTER)
+    time.sleep(3)
+    if works(lambda: probe(['curl', '-s', '-m', '6', 'https://ipinfo.io/ip'])):
+        return status()
+    with LOCK:
+        router.save_upstream(previous, STATE)
+    sudo_systemctl('restart', router.ROUTER)
+    raise RuntimeError(f'Через {client} роутер не вышел в интернет — вернул '
+                       f'{router.UPSTREAMS[previous]["name"]}.')
 
 
 def repair():
@@ -133,12 +255,21 @@ def repair():
     if not h['direct']['ok']:
         steps.append('Нет прямого интернета: проблема у провайдера, Wi-Fi или кабеля — роутер тут ни при чём')
         return {'steps': steps, 'health': h}
-    if not h['happ']['ok']:
+    up = router.load_upstream(STATE)
+    client = router.UPSTREAMS[up]['name']
+    if up == 'netbird' and not is_active(router.NETBIRD):
+        sudo_systemctl('start', router.NETBIRD)
+        steps.append('Служба NetBird была выключена — запустил')
+        time.sleep(5)
+        h = health()
+    if not h.get(up, {}).get('ok'):
         steps.append('Happ не отвечает на 127.0.0.1:10808: открой Happ и нажми «Подключить» '
-                     '(после обновления Happ — см. AGENTS.md про версию 4.3)')
+                     '(после обновления Happ — см. AGENTS.md про версию 4.3)' if up == 'happ' else
+                     'NetBird не отвечает на 127.0.0.1:1080: проверь `netbird status -d` — нужен '
+                     '`netbird up` и выходной узел (exit node) в сети NetBird')
     elif not h['vpn']['ok']:
         sudo_systemctl('restart', router.ROUTER)
-        steps.append('Happ работает, а роутер нет — перезапустил роутер')
+        steps.append(f'{client} работает, а роутер нет — перезапустил роутер')
         time.sleep(3)
     if not h['discord']['ok']:
         sudo_systemctl('restart', zapret.SERVICE)
@@ -146,7 +277,8 @@ def repair():
         if all(zapret.check().values()):
             steps.append('Discord не открывался — перезапустил zapret, заработало')
         else:
-            steps.append('Discord не открывается и после перезапуска zapret — запусти «Подобрать стратегию»')
+            steps.append('Discord (сайт или голос) не работает и после перезапуска zapret — '
+                         'запусти «Подобрать стратегию»')
     if not steps:
         steps.append('Всё работает, чинить нечего')
     return {'steps': steps, 'health': health()}
@@ -222,6 +354,7 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=tune_job, daemon=True).start()
             return status()
         routes = {'/api/exceptions/add': add, '/api/exceptions/remove': remove,
+                  '/api/upstream': lambda: set_upstream(body.get('upstream')),
                   '/api/zapret/strategy': strategy, '/api/zapret': zapret_action,
                   '/api/protection': protection, '/api/zapret/tune': tune, '/api/repair': repair}
         if self.path not in routes:
@@ -238,6 +371,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     server = ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
     server.daemon_threads = True
+    threading.Thread(target=voice_watch, daemon=True).start()
     server.serve_forever()
 
 

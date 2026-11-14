@@ -72,6 +72,10 @@
   .steps { margin: 10px 0 0; padding-left: 18px; }
   .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--bad);
            color: #fff; padding: 8px 14px; border-radius: 8px; display: none; max-width: 90vw; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; }
+  .seg button { border: 0; border-radius: 6px; padding: 6px 14px; }
+  .seg button.on { background: var(--accent); color: var(--accent-ink); font-weight: 600; cursor: default; }
+  .layer.current { border-color: var(--accent); }
   .bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 10px; }
   .bar i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .3s; }
 </style>
@@ -104,6 +108,16 @@
 
   <section>
     <div class="row spread">
+      <div>
+        <h2 style="margin-bottom:4px">VPN-клиент</h2>
+        <div class="muted small">Через кого идёт всё, кроме исключений. Сначала проверяю, что новый клиент выводит в интернет; если нет — остаюсь на текущем. Переключение рвёт открытые соединения на пару секунд.</div>
+      </div>
+      <div class="seg" id="upstream"></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="row spread">
       <h2 style="margin:0">Без VPN · <span id="count">0</span></h2>
       <button id="add">Добавить приложение</button>
     </div>
@@ -129,7 +143,7 @@
       <button id="zrestart">Перезапустить</button>
       <button id="zstop" class="danger">Остановить</button>
     </div>
-    <div class="muted small" style="margin-top:8px">Подбор перебирает стратегии и оставляет первую, при которой открываются все хосты Discord. Голосовые каналы (UDP) так не проверить — если голос не работает, попробуй соседнюю стратегию вручную.</div>
+    <div class="muted small" style="margin-top:8px">Подбор перебирает стратегии и оставляет первую, которая дважды подряд проходит все проверки: хосты Discord и голосовые серверы из лога Discord (соединение не должно замерзать после ~16 КБ). Если голос в звонке начинает отваливаться, подбор запускается сам.</div>
     <div class="bar" id="tunebar" hidden><i></i></div>
     <div class="log" id="tunelog"></div>
   </section>
@@ -141,6 +155,7 @@ const $ = id => document.getElementById(id);
 const LAYERS = [
   ['direct', 'Интернет', 'напрямую, без VPN'],
   ['happ', 'Happ', 'SOCKS 127.0.0.1:10808'],
+  ['netbird', 'NetBird', 'SOCKS 127.0.0.1:1080'],
   ['vpn', 'VPN', 'весь трафик через роутер'],
   ['discord', 'Discord', 'напрямую через zapret'],
   ['tailscale', 'Tailscale', ''],
@@ -173,8 +188,12 @@ function el(tag, attrs = {}, ...children) {
 }
 
 function renderLayers(h) {
-  $('layers').replaceChildren(...LAYERS.map(([key, title, note]) => {
+  const clients = state ? state.upstreams : [];
+  const shown = LAYERS.filter(([key]) => h ? key in h : !clients.some(u => u.id === key && !u.installed));
+  $('layers').replaceChildren(...shown.map(([key, title, note]) => {
     const r = h && h[key];
+    const active = state && key === state.upstream;
+    if (key === 'vpn' && state) note = 'весь трафик через ' + clients.find(u => u.id === state.upstream).name;
     const cls = !h ? 'pending' : r.ok ? 'ok' : 'bad';
     let detail = note;
     if (r) {
@@ -182,14 +201,25 @@ function renderLayers(h) {
       else if (r.ok) detail = `${r.detail} · ${r.ms} мс`;
       else detail = 'не отвечает';
     }
-    return el('div', {className: 'layer ' + cls},
-      el('b', {}, el('span', {className: 'dot'}), title), el('span', {className: 'muted small'}, detail));
+    return el('div', {className: 'layer ' + cls + (active ? ' current' : '')},
+      el('b', {}, el('span', {className: 'dot'}), title + (active ? ' · выбран' : '')),
+      el('span', {className: 'muted small'}, detail));
   }));
 }
 
 function render(s) {
   state = s;
   $('protection').checked = s.guard && s.router;
+  $('upstream').replaceChildren(...s.upstreams.map(u => el('button', {
+    textContent: u.name, className: u.id === s.upstream ? 'on' : '', disabled: !u.installed,
+    title: u.installed ? `SOCKS 127.0.0.1:${u.port}` : 'не установлен',
+    onclick: e => u.id !== state.upstream && act(e.target, async () => {
+      // The server checks the new client first and rolls back if the router cannot get out.
+      renderLayers(null);
+      e.target.textContent = u.name + '…';
+      try { render(await api('/api/upstream', {upstream: u.id})); }
+      finally { await refresh(); await check(); }
+    })})));
   $('count').textContent = s.exceptions.length;
   $('exceptions').replaceChildren(...s.exceptions.map(x => el('li', {},
     el('div', {}, el('div', {}, x.name), el('div', {className: 'path'}, x.path)),
@@ -211,7 +241,8 @@ function renderTune(t) {
   const last = t.log[t.log.length - 1];
   $('tunebar').firstElementChild.style.width = last ? (100 * last.index / last.total) + '%' : '0';
   const lines = t.log.map(p => el('div', {className: p.ok === p.of ? 'hit' : ''},
-    `${p.strategy.replace(/\.bat$/, '')}: ${p.ok}/${p.of}`));
+    `${p.strategy.replace(/\.bat$/, '')}: ${p.ok}/${p.of}` + (p.voice ? `, голос ${p.voice}` : '')));
+  if (t.reason) lines.unshift(el('div', {className: 'muted'}, t.reason));
   if (t.result) lines.push(el('div', {className: 'hit'}, `Выбрана: ${t.result.strategy.replace(/\.bat$/, '')} (${t.result.ok}/${t.result.of})`));
   if (t.error) lines.push(el('div', {}, 'Ошибка: ' + t.error));
   $('tunelog').replaceChildren(...lines);
