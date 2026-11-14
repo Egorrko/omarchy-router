@@ -64,6 +64,16 @@ table inet omarchy-router {{
         udp sport 68 udp dport 67 accept
         meta l4proto ipv6-icmp accept
     }}
+    # Docker masquerades everything from its subnets leaving by another interface, the host's own
+    # bridge addresses too. An app socket bound to 172.17.0.1 (Chromium/Electron WebRTC gathers ICE
+    # candidates on every interface) then reaches orouter0 as 172.31.255.1, sing-box can't find the
+    # socket by that source, misses the exception and sends the flow into the VPN. A null SNAT for
+    # the host's own addresses ahead of Docker keeps the source: the first NAT binding wins.
+    # Containers (non-local sources) are still masqueraded by Docker.
+    chain keep-local-source {{
+        type nat hook postrouting priority srcnat - 10; policy accept;
+        oifname "orouter0" fib saddr type local snat ip to ip saddr
+    }}
 }}
 '''
 
