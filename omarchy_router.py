@@ -464,16 +464,21 @@ def main():
                                             'open', 'zapret-run', 'zapret-tune', 'zapret-check'])
     parser.add_argument('--state', type=Path, default=STATE)
     parser.add_argument('--port', type=int, help='SOCKS port instead of the chosen client\'s')
+    parser.add_argument('--target', choices=['discord', 'youtube', 'both'], default='discord',
+                        help='zapret-tune: what to tune')
     args = parser.parse_args()
     if args.command == 'open':
         open_page()
     elif args.command == 'zapret-run':
         zapret.run(args.state)
     elif args.command == 'zapret-tune':
-        best, score, of = zapret.tune(args.state, progress=lambda p: print(
-            f'{p["index"]}/{p["total"]} {p["strategy"]}: {p["ok"]}/{p["of"]}, голос {p["voice"]}'
-            + (f' (не прошли: {", ".join(p["failed"])})' if p['failed'] else ''), flush=True))
-        print(f'Выбрана {best}: {score}/{of}')
+        def step(p):
+            extra = (f', голос {p["voice"]}' if 'voice' in p else
+                     f', {p["speed"] / 1e6:.1f} МБ/с {p["transport"] or ""}' if 'speed' in p else '')
+            print(f'{p["target"]} {p["index"]}/{p["total"]} {p["strategy"]}: {p["ok"]}/{p["of"]}{extra}'
+                  + (f' (не прошли: {", ".join(p["failed"])})' if p['failed'] else ''), flush=True)
+        for r in zapret.tune(args.state, args.target, progress=step):
+            print(f'{r["target"]}: выбрана {r["strategy"]}: {r["ok"]}/{r["of"]}')
     elif args.command == 'zapret-check':
         print(json.dumps(zapret.check(), indent=2))
     elif args.command == 'menu':

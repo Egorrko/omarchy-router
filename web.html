@@ -131,19 +131,22 @@
 
   <section>
     <div class="row spread">
-      <h2 style="margin:0">zapret · обход DPI для Discord и других исключений</h2>
+      <h2 style="margin:0">zapret · обход DPI для Discord, YouTube и других исключений</h2>
       <span id="zstate" class="small"></span>
     </div>
     <div class="row" style="margin-top:12px">
-      <select id="strategy"></select>
+      <label class="small muted">Основная (Discord и остальное)</label><select id="strategy"></select>
+      <label class="small muted">YouTube</label><select id="ytstrategy"></select>
       <label class="row small" style="gap:6px"><label class="switch"><input type="checkbox" id="game"><span></span></label>игровые порты</label>
     </div>
     <div class="row" style="margin-top:12px">
-      <button id="tune" class="primary">Подобрать стратегию</button>
+      <button class="primary tune" data-target="discord">Подобрать: Discord</button>
+      <button class="primary tune" data-target="youtube">YouTube</button>
+      <button class="tune" data-target="both">Оба</button>
       <button id="zrestart">Перезапустить</button>
       <button id="zstop" class="danger">Остановить</button>
     </div>
-    <div class="muted small" style="margin-top:8px">Подбор перебирает стратегии и оставляет первую, которая дважды подряд проходит все проверки: хосты Discord и голосовые серверы из лога Discord (соединение не должно замерзать после ~16 КБ). Если голос в звонке начинает отваливаться, подбор запускается сам.</div>
+    <div class="muted small" style="margin-top:8px">Discord и YouTube подбираются отдельно и работают одновременно: у YouTube свой профиль, его берём из «YouTube»-стратегии, остальное — из основной. Подбор оставляет первую стратегию, которая дважды подряд проходит все проверки. Discord: хосты и голосовые серверы из лога Discord (соединение не должно замерзать после ~16 КБ). YouTube — как в Chromium, сначала QUIC, потом TCP: страница видео, превью и 8 МБ настоящего видео со скоростью от 1 МБ/с. Подбор запускается сам, если в звонке отваливается голос или YouTube раз в полчаса не проходит проверку.</div>
     <div class="bar" id="tunebar" hidden><i></i></div>
     <div class="log" id="tunelog"></div>
   </section>
@@ -158,6 +161,7 @@ const LAYERS = [
   ['netbird', 'NetBird', 'SOCKS 127.0.0.1:1080'],
   ['vpn', 'VPN', 'весь трафик через роутер'],
   ['discord', 'Discord', 'напрямую через zapret'],
+  ['youtube', 'YouTube', 'напрямую через zapret'],
   ['tailscale', 'Tailscale', ''],
 ];
 let state = null, procs = [];
@@ -197,7 +201,7 @@ function renderLayers(h) {
     const cls = !h ? 'pending' : r.ok ? 'ok' : 'bad';
     let detail = note;
     if (r) {
-      if (key === 'tailscale' || key === 'discord') detail = r.detail + (key === 'discord' ? ' хостов' : '');
+      if (key === 'tailscale' || key === 'discord' || key === 'youtube') detail = r.detail + (key === 'discord' ? ' хостов' : '');
       else if (r.ok) detail = `${r.detail} · ${r.ms} мс`;
       else detail = 'не отвечает';
     }
@@ -228,22 +232,35 @@ function render(s) {
   const sel = $('strategy');
   sel.replaceChildren(...s.strategies.map(n => el('option', {value: n, textContent: n.replace(/\.bat$/, '')})));
   sel.value = s.strategy;
+  const yt = $('ytstrategy');
+  yt.replaceChildren(el('option', {value: '', textContent: 'как у основной'}),
+    ...s.youtube_strategies.map(n => el('option', {value: n, textContent: n.replace(/\.bat$/, '')})));
+  yt.value = s.youtube || '';
+  yt.title = s.youtube_tuned ? `подобрана ${s.youtube_tuned}, ${(s.youtube_speed / 1e6).toFixed(1)} МБ/с` : '';
   $('game').checked = s.game_filter;
   $('zstate').innerHTML = `<span class="dot ${s.zapret ? 'ok' : 'bad'}"></span>${s.zapret ? 'работает' : 'остановлен'}`;
   $('zstop').textContent = s.zapret ? 'Остановить' : 'Запустить';
   renderTune(s.tune);
+  follow(s.tune);
 }
 
 function renderTune(t) {
-  $('tune').disabled = t.running;
-  $('tune').textContent = t.running ? 'Подбираю…' : 'Подобрать стратегию';
+  for (const b of document.querySelectorAll('.tune')) {
+    b.disabled = t.running;
+    b.textContent = t.running && b.dataset.target === t.target ? 'Подбираю…' : b.dataset.label;
+  }
   $('tunebar').hidden = !t.running && !t.log.length;
   const last = t.log[t.log.length - 1];
   $('tunebar').firstElementChild.style.width = last ? (100 * last.index / last.total) + '%' : '0';
+  const who = x => x === 'youtube' ? 'YouTube' : 'Discord';
+  const speed = v => `${(v / 1e6).toFixed(1)} МБ/с`;
   const lines = t.log.map(p => el('div', {className: p.ok === p.of ? 'hit' : ''},
-    `${p.strategy.replace(/\.bat$/, '')}: ${p.ok}/${p.of}` + (p.voice ? `, голос ${p.voice}` : '')));
+    `${who(p.target)} · ${p.strategy.replace(/\.bat$/, '')}: ${p.ok}/${p.of}`
+    + (p.voice ? `, голос ${p.voice}` : '') + ('speed' in p ? `, ${speed(p.speed)}${p.transport ? ' ' + p.transport : ''}` : '')));
   if (t.reason) lines.unshift(el('div', {className: 'muted'}, t.reason));
-  if (t.result) lines.push(el('div', {className: 'hit'}, `Выбрана: ${t.result.strategy.replace(/\.bat$/, '')} (${t.result.ok}/${t.result.of})`));
+  for (const r of t.result || []) lines.push(el('div', {className: r.ok === r.of ? 'hit' : ''},
+    `${who(r.target)}: выбрана ${r.strategy.replace(/\.bat$/, '')} (${r.ok}/${r.of}`
+    + ('speed' in r ? `, ${speed(r.speed)}` : '') + ')' + (r.ok === r.of ? '' : ' — полностью рабочей нет')));
   if (t.error) lines.push(el('div', {}, 'Ошибка: ' + t.error));
   $('tunelog').replaceChildren(...lines);
 }
@@ -289,14 +306,21 @@ $('strategy').onchange = e => act(e.target, async () => render(await api('/api/z
 $('game').onchange = e => act(e.target, async () => render(await api('/api/zapret/strategy', {game_filter: e.target.checked})));
 $('zrestart').onclick = e => act(e.target, async () => render(await api('/api/zapret', {action: 'restart'})));
 $('zstop').onclick = e => act(e.target, async () => render(await api('/api/zapret', {action: state.zapret ? 'stop' : 'start'})));
-$('tune').onclick = e => act(e.target, async () => {
-  render(await api('/api/zapret/tune', {}));
-  const poll = setInterval(async () => {
+$('ytstrategy').onchange = e => act(e.target, async () => render(await api('/api/zapret/strategy', {youtube: e.target.value || null})));
+for (const b of document.querySelectorAll('.tune')) b.dataset.label = b.textContent;
+for (const b of document.querySelectorAll('.tune')) b.onclick = e => act(e.target, async () => {
+  render(await api('/api/zapret/tune', {target: b.dataset.target}));
+});
+// Follow a tune while it runs, also one the watchers started before the page was opened.
+let poll = null;
+function follow(t) {
+  if (!t.running || poll) return;
+  poll = setInterval(async () => {
     const s = await api('/api/status');
     render(s);
-    if (!s.tune.running) { clearInterval(poll); check(); }
+    if (!s.tune.running) { clearInterval(poll); poll = null; check(); }
   }, 1000);
-});
+}
 
 refresh().then(check).catch(e => toast(e.message));
 </script>

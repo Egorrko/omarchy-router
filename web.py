@@ -22,7 +22,7 @@ PAGE = Path(__file__).resolve().parent / 'web.html'
 HOSTS = {f'127.0.0.1:{PORT}', f'localhost:{PORT}'}
 STATE = router.STATE
 LOCK = threading.Lock()   # one writer at a time for exceptions / zapret state
-TUNE = {'running': False, 'log': [], 'result': None, 'error': None, 'reason': None}
+TUNE = {'running': False, 'target': None, 'log': [], 'result': None, 'error': None, 'reason': None}
 
 
 def is_active(unit):
@@ -67,6 +67,7 @@ def health():
         **{name: socks(name) for name in router.UPSTREAMS if installed(name)},
         'vpn': lambda: probe(curl + ['https://ipinfo.io/ip']),
         'discord': lambda: zapret.check(),
+        'youtube': zapret.youtube_pages,
         'tailscale': tailscale,
     }
     def work(name, fn):
@@ -79,6 +80,9 @@ def health():
     discord = checks['discord']
     checks['discord'] = {'ok': all(discord.values()), 'hosts': discord,
                          'detail': f'{sum(discord.values())}/{len(discord)}'}
+    youtube = checks['youtube']   # {page: transport or None}
+    checks['youtube'] = {'ok': all(youtube.values()), 'hosts': youtube,
+                         'detail': ', '.join(f'{k}: {v or "нет"}' for k, v in youtube.items())}
     return checks
 
 
@@ -104,6 +108,8 @@ def status():
                       for k, u in router.UPSTREAMS.items()],
         'zapret': is_active(zapret.SERVICE),
         'strategy': z['strategy'], 'game_filter': z['game_filter'], 'strategies': zapret.strategies(),
+        'youtube': z['youtube'], 'youtube_strategies': zapret.youtube_strategies(),
+        'youtube_speed': z.get('youtube_speed'), 'youtube_tuned': z.get('youtube_tuned'),
         'exceptions': [{'path': p, 'name': name(p)} for p in paths],
         'tune': TUNE,
     }
@@ -124,12 +130,11 @@ def set_exceptions(change):
         router.save(change(paths), STATE)   # sing-box reloads rules.json itself: no blink
 
 
-def tune_job(reason=None):
+def tune_job(target='discord', reason=None):
     try:
-        TUNE.update(running=True, log=[], result=None, error=None, reason=reason)
+        TUNE.update(running=True, target=target, log=[], result=None, error=None, reason=reason)
         with LOCK:
-            best, score, of = zapret.tune(STATE, progress=TUNE['log'].append)
-        TUNE['result'] = {'strategy': best, 'ok': score, 'of': of}
+            TUNE['result'] = zapret.tune(STATE, target, progress=TUNE['log'].append)
     except Exception as error:  # surfaced on the page
         TUNE['error'] = str(error)
     finally:
@@ -176,11 +181,50 @@ def voice_watch(poll=2, window=120, cooldown=600):
             continue  # the path is fine: a hiccup, not the DPI
         last_tune = now
         notify(f'Голос Discord замерзает ({target}) — подбираю стратегию')
-        tune_job(reason=f'автоподбор: замерзает голос {target}')
-        r = TUNE['result']
-        notify(f'Ошибка подбора: {TUNE["error"]}' if TUNE['error'] else
-               f'Выбрана {r["strategy"].removesuffix(".bat")}: {r["ok"]}/{r["of"]}'
+        tune_job('discord', reason=f'автоподбор: замерзает голос {target}')
+        notify_result()
+
+
+def notify_result():
+    if TUNE['error']:
+        return notify(f'Ошибка подбора: {TUNE["error"]}')
+    for r in TUNE['result']:
+        speed = f', {r["speed"] / 1e6:.1f} МБ/с' if 'speed' in r else ''
+        notify(f'{"YouTube" if r["target"] == "youtube" else "Discord"}: '
+               f'{r["strategy"].removesuffix(".bat")} — {r["ok"]}/{r["of"]}{speed}'
                + ('' if r['ok'] == r['of'] else ' — полностью рабочей стратегии нет'))
+
+
+def youtube_watch(interval=1800, first=120, giveup=3 * 3600):
+    """Self-tuning for YouTube: every `interval` s a light check (YouTube hosts and 3 MB of a
+    video); two failures in a row start the YouTube tuner. After a tune that found nothing fully
+    working, wait `giveup` s before the next one instead of churning every half hour."""
+    time.sleep(first)
+    last_bad_tune = -giveup
+    while True:
+        try:
+            if not TUNE['running'] and zapret.active() and works(
+                    lambda: probe([str(zapret.CURL_DIRECT), '-s', '-m', '6', 'https://ipinfo.io/ip']), 2):
+                failed = []
+                for attempt in range(2):
+                    result, speed, transport = zapret.youtube_check(size=3_000_000)
+                    if all(result.values()):
+                        break
+                    failed = [k for k, v in result.items() if not v]
+                    time.sleep(20)
+                else:
+                    if time.monotonic() - last_bad_tune >= giveup:
+                        why = ('медленно: ' + f'{speed / 1e6:.1f} МБ/с' if failed == ['видео']
+                               else 'не открывается ' + ', '.join(failed))
+                        notify(f'YouTube напрямую {why} — подбираю стратегию')
+                        tune_job('youtube', reason=f'автоподбор: YouTube {why}')
+                        notify_result()
+                        r = (TUNE['result'] or [{}])[0]
+                        if TUNE['error'] or r.get('ok') != r.get('of'):
+                            last_bad_tune = time.monotonic()
+        except Exception as error:  # a watcher must not die
+            print(f'youtube_watch: {error}', flush=True)
+        time.sleep(interval)
 
 
 def netbird_state():
@@ -278,7 +322,7 @@ def repair():
             steps.append('Discord не открывался — перезапустил zapret, заработало')
         else:
             steps.append('Discord (сайт или голос) не работает и после перезапуска zapret — '
-                         'запусти «Подобрать стратегию»')
+                         'запусти подбор для Discord')
     if not steps:
         steps.append('Всё работает, чинить нечего')
     return {'steps': steps, 'health': health()}
@@ -333,7 +377,8 @@ class Handler(BaseHTTPRequestHandler):
             return status()
         def strategy():
             with LOCK:
-                zapret.save(STATE, **{k: body[k] for k in ('strategy', 'game_filter') if k in body})
+                zapret.save(STATE, **{k: body[k] for k in ('strategy', 'game_filter', 'youtube')
+                                      if k in body})
             sudo_systemctl('restart', zapret.SERVICE)
             return status()
         def zapret_action():
@@ -349,9 +394,12 @@ class Handler(BaseHTTPRequestHandler):
                 sudo_systemctl('stop', router.ROUTER, router.GUARD)
             return status()
         def tune():
+            target = body.get('target', 'discord')
+            if target not in ('discord', 'youtube', 'both'):
+                raise ValueError('bad target')
             if not TUNE['running']:
                 TUNE['running'] = True
-                threading.Thread(target=tune_job, daemon=True).start()
+                threading.Thread(target=tune_job, args=(target,), daemon=True).start()
             return status()
         routes = {'/api/exceptions/add': add, '/api/exceptions/remove': remove,
                   '/api/upstream': lambda: set_upstream(body.get('upstream')),
@@ -372,6 +420,7 @@ def main():
     server = ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
     server.daemon_threads = True
     threading.Thread(target=voice_watch, daemon=True).start()
+    threading.Thread(target=youtube_watch, daemon=True).start()
     server.serve_forever()
 
 
