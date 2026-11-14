@@ -8,6 +8,7 @@ HERE=$(dirname "$(readlink -f "$0")")
 USR=${SUDO_USER:-root}
 UHOME=$(getent passwd "$USR" | cut -d: -f6)
 MARK=21330  # sing-box's own mark: skips our TUN (ip rule) and passes the guard = bare network
+UPLINK=$(ip -4 route show table main default | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')  # the physical NIC, as zapret.uplink()
 NAME=$(date +%F_%H%M%S)
 OUT="$HERE/diag/$NAME"
 mkdir -p "$OUT"
@@ -38,7 +39,7 @@ c net.txt ss -lntup
 c net.txt ss -s
 c net.txt ss -tunp state established
 c net.txt sh -c 'wc -l /proc/net/nf_conntrack; cat /proc/sys/net/netfilter/nf_conntrack_max'
-c net.txt sysctl net.ipv4.ip_forward net.ipv4.conf.all.rp_filter net.ipv4.conf.enp5s0.rp_filter
+c net.txt sysctl net.ipv4.ip_forward net.ipv4.conf.all.rp_filter "net.ipv4.conf.$UPLINK.rp_filter"
 
 c procs.txt sh -c "ps -eo pid,ppid,user,etime,args | grep -iE 'happ|xray|sing-box|throne|zapret|nfqws' | grep -v grep"
 for p in $(pgrep -f 'nfqws|zapret-rust'); do c procs.txt sh -c "tr '\0' ' ' </proc/$p/cmdline; echo"; done
@@ -65,7 +66,7 @@ for f in "$UHOME"/.local/share/Happ/logs/*; do c happ.txt tail -n 100 "$f"; done
 state before
 
 # Each test answers one question; compare them to find the broken hop.
-GW=$(ip -4 route show default dev enp5s0 2>/dev/null | awk '{print $3; exit}')
+GW=$(ip -4 route show table main default dev "$UPLINK" 2>/dev/null | awk '{print $3; exit}')
 {
 echo "== 1. LAN: gateway $GW";           timeout 5 ping -n -c 3 -W 1 "${GW:-192.168.0.1}" | tail -2
 echo "== 2. bare internet (bypass TUN+guard)"; timeout 5 ping -m $MARK -n -c 3 -W 1 1.1.1.1 | tail -2

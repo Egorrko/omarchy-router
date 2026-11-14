@@ -8,9 +8,13 @@ Per-app VPN bypass for Happ on Omarchy: свой sing-box с TUN отправл�
 sudo ./omarchy_router.py install     # sing-box, zapret, юниты, sudoers, панель, пункт в меню Omarchy
 omarchy-router open                  # SUPER+SHIFT+V: панель http://127.0.0.1:7377
 omarchy-router off                   # аварийно снять защиту
-omarchy-router zapret-tune           # подобрать стратегию zapret под Discord (то же — кнопка в панели)
+omarchy-router zapret-tune --target discord|youtube|both   # подбор стратегии zapret (то же — кнопки в панели)
 python3 check_prototype.py /usr/bin/sing-box   # проверка в изолированном netns, без root
 ```
+
+`install` кладёт `~/.local/bin/curl-direct` — копию системного curl (в Arch он с HTTP/3) — и добавляет её
+в исключения: ею проверки zapret и панель меряют прямой путь. Для YouTube-проверки нужен `yt-dlp`
+(`sudo pacman -S yt-dlp`).
 
 Панель (`web.py` + `web.html`, user-сервис `omarchy-router-web`) показывает каждый слой отдельно
 (прямой интернет, Happ, VPN, Discord через zapret, Tailscale), чинит упавшее кнопкой «Починить сеть»,

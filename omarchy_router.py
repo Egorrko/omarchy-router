@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -388,6 +389,10 @@ def menu(state):
             paths = sorted(set(paths) | {path}) if action == 'Добавить приложение' else [p for p in paths if p != path]
 
 
+def curl_direct(home):
+    return home / '.local' / 'bin' / 'curl-direct'
+
+
 def install():
     user = os.environ.get('SUDO_USER')
     if os.geteuid() or not user:
@@ -423,6 +428,20 @@ def install():
         head, _, tail = text.rpartition('}')
         menu_file.write_text(f'{head}  {MENU_ENTRY}\n}}{tail}')
         os.chown(menu_file, pwd.getpwnam(user).pw_uid, pwd.getpwnam(user).pw_gid)
+    owner = pwd.getpwnam(user)
+    # zapret checks and ytlink.py measure the direct path with a copy of curl kept in exceptions
+    # (Arch's curl speaks HTTP/3, which YouTube needs here); an existing copy is left alone.
+    for d in (curl_direct(home).parent, state.parent):
+        for part in reversed([d, *d.parents]):
+            if part.is_relative_to(home) and part != home and not part.exists():
+                part.mkdir()
+                os.chown(part, owner.pw_uid, owner.pw_gid)
+    if not curl_direct(home).exists():
+        shutil.copy2('/usr/bin/curl', curl_direct(home))
+        os.chown(curl_direct(home), owner.pw_uid, owner.pw_gid)
+    paths = load(state)
+    if str(curl_direct(home)) not in paths:
+        save(paths + [str(curl_direct(home))], state)
     run('systemctl', 'daemon-reload')
     run('systemctl', 'enable', GUARD, ROUTER)
     run('systemctl', 'start', GUARD)
