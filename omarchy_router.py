@@ -233,6 +233,57 @@ def save(paths, state=STATE):
     write(rules_path(state), rule_set(paths))
 
 
+# Per-app route. 'direct' is the old exceptions list (exceptions.json → rules.json, zapret works on
+# it); an app can also be pinned to one VPN client whatever the default is (routes.json →
+# rules-<client>.json). Every list is a local rule-set that sing-box reloads by itself, so moving an
+# app between routes never restarts the TUN. A pinned app has no fallback: while its client is
+# down its traffic goes nowhere, the same kill switch as for the default route.
+ROUTES = ('direct', *UPSTREAMS)
+
+
+def routes_path(state):
+    return state.with_name('routes.json')
+
+
+def pinned_rules_path(state, name):
+    return state.with_name(f'rules-{name}.json')
+
+
+def load_routes(state=STATE):
+    """{'direct': [...], 'happ': [...], 'netbird': [...]}: each app in at most one list."""
+    try:
+        pinned = json.loads(routes_path(state).read_text())
+    except (OSError, ValueError):
+        pinned = {}
+    routes = {'direct': load(state)}
+    seen = set(routes['direct'])
+    for name in UPSTREAMS:
+        raw = pinned.get(name, []) if isinstance(pinned, dict) else []
+        routes[name] = [p for p in validate([app(p) for p in raw]) if p not in seen]
+        seen.update(routes[name])
+    return routes
+
+
+def save_routes(routes, state=STATE):
+    save(routes['direct'], state)
+    pinned = {name: validate(routes.get(name, [])) for name in UPSTREAMS}
+    write(routes_path(state), pinned)
+    for name, paths in pinned.items():
+        write(pinned_rules_path(state, name), rule_set(paths))
+
+
+def set_route(path, route, state=STATE):
+    """Move one app to a route; 'default' unpins it (it follows the chosen default client)."""
+    if route not in (*ROUTES, 'default'):
+        raise ValueError(f'Неизвестный маршрут: {route}')
+    path = app(validate([path])[0])
+    routes = {k: [p for p in v if p != path] for k, v in load_routes(state).items()}
+    if route != 'default':
+        routes[route].append(path)
+    save_routes(routes, state)
+    return routes
+
+
 WINE = {'wineserver', 'wine-preloader', 'wine64-preloader', 'wine', 'wine64'}
 
 
@@ -290,7 +341,9 @@ def open_page():
 
 
 def config(rules_file, upstream='happ', port=None, core=None, dns='1.1.1.1', dns_type='https',
-           core_dns='77.88.8.8'):
+           core_dns='77.88.8.8', pinned=None):
+    """pinned: {client: rule-set file} of apps sent to that client whatever the default is."""
+    pinned = pinned or {}
     port = port or UPSTREAMS[upstream]['port']
     core = validate([core] if core else [u['core'] for u in UPSTREAMS.values()])
     if not 1 <= port <= 65535:
@@ -299,8 +352,15 @@ def config(rules_file, upstream='happ', port=None, core=None, dns='1.1.1.1', dns
              {'process_path': core, 'outbound': 'direct'},
              {'process_path': [TAILSCALED], 'outbound': 'direct'},
              {'ip_cidr': LAN, 'outbound': 'direct'},
-             {'rule_set': 'exceptions', 'outbound': 'direct'}]
-    exceptions = {'type': 'local', 'tag': 'exceptions', 'format': 'source', 'path': str(rules_file)}
+             {'rule_set': 'exceptions', 'outbound': 'direct'},
+             *({'rule_set': f'route-{name}', 'outbound': name} for name in pinned)]
+    rule_sets = [{'type': 'local', 'tag': 'exceptions', 'format': 'source', 'path': str(rules_file)},
+                 *({'type': 'local', 'tag': f'route-{name}', 'format': 'source', 'path': str(path)}
+                   for name, path in pinned.items())]
+    # A pinned app resolves through its own client too: the answer then fits the exit it uses,
+    # and its lookups keep working while the default client is down.
+    pinned_dns = [{'type': dns_type, 'tag': f'dns-{name}', 'server': dns, 'detour': name}
+                  for name in pinned]
     return {
         'log': {'level': 'warn'},
         # Hijacked plain DNS goes through the VPN: direct 1.1.1.1:53 is censored on this network.
@@ -314,9 +374,11 @@ def config(rules_file, upstream='happ', port=None, core=None, dns='1.1.1.1', dns
         'dns': {'servers': [{'type': dns_type, 'tag': 'dns', 'server': dns, 'detour': 'vpn'},
                             {'type': 'udp', 'tag': 'core-dns', 'server': core_dns},
                             {'type': 'udp', 'tag': 'tailnet', 'server': MAGICDNS,
-                             'bind_interface': 'tailscale0'}],  # auto_detect_interface would pin enp5s0
+                             'bind_interface': 'tailscale0'},  # auto_detect_interface would pin enp5s0
+                            *pinned_dns],
                 'rules': [{'process_path': core, 'server': 'core-dns'},
-                          {'domain_suffix': ['ts.net'], 'server': 'tailnet'}],
+                          {'domain_suffix': ['ts.net'], 'server': 'tailnet'},
+                          *({'rule_set': f'route-{name}', 'server': f'dns-{name}'} for name in pinned)],
                 'strategy': 'ipv4_only'},
         'inbounds': [{'type': 'tun', 'tag': 'apps', 'interface_name': 'orouter0',
                       'address': ['172.31.255.1/30', 'fd4f:6d61:7263::1/126'],
@@ -326,9 +388,11 @@ def config(rules_file, upstream='happ', port=None, core=None, dns='1.1.1.1', dns
                       'strict_route': True, 'stack': 'mixed'}],
         'outbounds': [{'type': 'direct', 'tag': 'direct'},
                       {'type': 'socks', 'tag': 'vpn', 'server': '127.0.0.1',
-                       'server_port': port, 'version': '5'}],
+                       'server_port': port, 'version': '5'},
+                      *({'type': 'socks', 'tag': name, 'server': '127.0.0.1',
+                         'server_port': UPSTREAMS[name]['port'], 'version': '5'} for name in pinned)],
         'route': {'auto_detect_interface': True, 'default_domain_resolver': 'core-dns',
-                  'rule_set': [exceptions], 'rules': rules, 'final': 'vpn'},
+                  'rule_set': rule_sets, 'rules': rules, 'final': 'vpn'},
     }
 
 
@@ -509,9 +573,10 @@ def main():
     else:
         if args.command == 'list':
             data = processes()
-        else:  # ExecStartPre: rules.json follows exceptions.json even if it was edited by hand
-            write(rules_path(args.state), rule_set(load(args.state)))
-            data = config(rules_path(args.state), load_upstream(args.state), args.port)
+        else:  # ExecStartPre: the rule-sets follow exceptions.json and routes.json even if edited by hand
+            save_routes(load_routes(args.state), args.state)
+            data = config(rules_path(args.state), load_upstream(args.state), args.port,
+                          pinned={name: pinned_rules_path(args.state, name) for name in UPSTREAMS})
         print(json.dumps(data, ensure_ascii=False, indent=2))
 
 

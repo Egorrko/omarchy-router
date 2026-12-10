@@ -3,141 +3,193 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VPN · omarchy-router</title>
+<title>Сеть · omarchy-router</title>
 <style>
   :root {
-    --bg: #111315; --panel: #1a1d20; --line: #2a2e33; --text: #e6e8ea; --muted: #8b939b;
-    --ok: #5fbf77; --bad: #e5675f; --warn: #d9a54a; --accent: #6aa7e8; --accent-ink: #0d1620;
-    color-scheme: dark;
+    --bg: #0e1012; --panel: #16191c; --panel-2: #1c2024; --line: #262b30; --text: #e7e9eb; --muted: #8a929a;
+    --ok: #5fc47a; --bad: #ec6a62; --warn: #e0ae52;
+    --direct: #e0ae52; --happ: #6aa7ff; --netbird: #b38cff; --accent: #6aa7ff; --ink: #0b1220;
+    --r: 14px; color-scheme: dark;
   }
   @media (prefers-color-scheme: light) {
-    :root { --bg: #f4f5f6; --panel: #fff; --line: #e1e4e7; --text: #16191c; --muted: #66707a;
-            --ok: #2e8b4a; --bad: #c2413a; --warn: #a8741a; --accent: #2f6fb8; --accent-ink: #fff;
-            color-scheme: light; }
+    :root { --bg: #f3f4f6; --panel: #fff; --panel-2: #f7f8fa; --line: #e3e6ea; --text: #15181b; --muted: #66707a;
+            --ok: #24894a; --bad: #c63d36; --warn: #a66f12; --direct: #b97a0c; --happ: #2c6fd1; --netbird: #7a4fd6;
+            --accent: #2c6fd1; --ink: #fff; color-scheme: light; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
-         font: 14px/1.45 ui-sans-serif, system-ui, "Segoe UI", sans-serif; }
-  main { max-width: 880px; margin: 0 auto; padding: 28px 20px 60px; }
-  h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
-       margin: 0 0 12px; font-weight: 600; }
-  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-            padding: 16px 18px; margin-bottom: 14px; }
+         font: 14px/1.45 ui-sans-serif, system-ui, "Inter", "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+  main { max-width: 1120px; margin: 0 auto; padding: 22px 22px 60px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -.015em; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0; font-weight: 600; }
+  .muted { color: var(--muted); } .small { font-size: 12.5px; }
+  .mono { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
   .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .spread { justify-content: space-between; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12.5px; }
-  button, select { font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line);
-                   border-radius: 7px; padding: 6px 12px; cursor: pointer; }
+  button, select, input { font: inherit; color: var(--text); }
+  button, select { background: transparent; border: 1px solid var(--line); border-radius: 9px; padding: 6px 12px; cursor: pointer;
+                   transition: border-color .15s, background .15s, opacity .15s; }
   button:hover:not(:disabled), select:hover { border-color: var(--muted); }
   button:disabled { opacity: .5; cursor: default; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--ink); font-weight: 600; }
   button.danger { color: var(--bad); }
-  button.link { border: 0; padding: 2px 6px; color: var(--muted); }
-  button.link:hover { color: var(--bad); }
-  select { padding: 6px 8px; background: var(--bg); max-width: 100%; }
-  input[type=search] { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
-                       border-radius: 7px; padding: 7px 10px; width: 100%; }
-  .layers { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
-  .layer { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
-  .layer b { display: block; font-weight: 600; margin-bottom: 2px; }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted);
-         margin-right: 6px; vertical-align: 1px; }
-  .ok .dot, .dot.ok { background: var(--ok); }
-  .bad .dot, .dot.bad { background: var(--bad); }
-  .pending .dot { background: var(--warn); animation: pulse 1s infinite alternate; }
-  @keyframes pulse { to { opacity: .3; } }
-  ul.list { list-style: none; margin: 0; padding: 0; }
-  ul.list li { display: flex; align-items: center; justify-content: space-between; gap: 10px;
-               padding: 7px 0; border-top: 1px solid var(--line); }
-  ul.list li:first-child { border-top: 0; }
-  .path { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted);
-          overflow-wrap: anywhere; }
-  .picker { margin-top: 12px; display: none; }
-  .picker.open { display: block; }
-  .picker ul { max-height: 280px; overflow: auto; margin-top: 8px; }
-  .picker li { cursor: pointer; }
-  .picker li:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-  .switch { position: relative; width: 40px; height: 22px; flex: none; }
-  .switch input { opacity: 0; width: 0; height: 0; }
-  .switch span { position: absolute; inset: 0; background: var(--line); border-radius: 11px; cursor: pointer; transition: .15s; }
-  .switch span::before { content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px;
-                         background: var(--text); border-radius: 50%; transition: .15s; }
+  button.ghost { border-color: transparent; color: var(--muted); }
+  button.ghost:hover { color: var(--text); }
+  select { background: var(--panel-2); padding: 5px 8px; max-width: 100%; }
+  input[type=search], input[type=text] { background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px;
+                                         padding: 7px 11px; outline: none; }
+  input:focus { border-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+  #summary { margin-top: 3px; }
+  .kill { display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 14px; border: 1px solid var(--line);
+          border-radius: 999px; background: var(--panel); cursor: pointer; }
+  .kill b { font-weight: 600; }
+  .switch { position: relative; width: 42px; height: 24px; flex: none; display: inline-block; }
+  .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .switch span { position: absolute; inset: 0; background: var(--line); border-radius: 12px; cursor: pointer; transition: .2s; }
+  .switch span::before { content: ""; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px;
+                         background: var(--text); border-radius: 50%; transition: .2s; }
   .switch input:checked + span { background: var(--ok); }
   .switch input:checked + span::before { transform: translateX(18px); background: #fff; }
-  .log { margin-top: 10px; font: 12px ui-monospace, monospace; color: var(--muted); }
+  .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 860px) { .board { grid-template-columns: 1fr; } }
+  .lane { --c: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r);
+          display: flex; flex-direction: column; min-height: 340px; position: relative; overflow: hidden;
+          transition: border-color .15s, box-shadow .15s, transform .15s; }
+  .lane::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--c); opacity: .9; }
+  .lane[data-route=direct] { --c: var(--direct); } .lane[data-route=happ] { --c: var(--happ); } .lane[data-route=netbird] { --c: var(--netbird); }
+  .lane.default { border-color: color-mix(in srgb, var(--c) 55%, var(--line)); }
+  .lane.over { border-color: var(--c); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 25%, transparent); transform: translateY(-2px); }
+  .lane-head { padding: 16px 16px 12px; border-bottom: 1px solid var(--line); }
+  .lane-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .lane-title h3 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+  .glyph { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; font-size: 14px; font-weight: 700;
+           background: color-mix(in srgb, var(--c) 18%, transparent); color: var(--c); }
+  .badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; letter-spacing: .02em;
+           background: color-mix(in srgb, var(--c) 18%, transparent); color: var(--c); white-space: nowrap; }
+  button.make-default { font-size: 11.5px; padding: 2px 9px; border-radius: 999px; color: var(--muted); }
+  .exit { margin-top: 12px; display: flex; align-items: center; gap: 8px; min-height: 26px; }
+  .exit .flag { font-size: 20px; line-height: 1; }
+  .exit .place { font-size: 15px; font-weight: 600; }
+  .exit .bad { color: var(--bad); font-weight: 600; }
+  .meta { margin-top: 4px; color: var(--muted); font-size: 12px; display: flex; gap: 6px 12px; flex-wrap: wrap; }
+  .extra { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+  .extra select { width: 100%; }
+  .kv { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); }
+  .kv b { color: var(--text); font-weight: 500; }
+  .hint { color: var(--warn); font-size: 12.5px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent); }
+  .dot.bad { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 20%, transparent); }
+  .dot.pending { background: var(--warn); animation: pulse 1s infinite alternate; }
+  @keyframes pulse { to { opacity: .3; } }
+  .drop { flex: 1; padding: 10px; display: flex; flex-direction: column; gap: 6px; max-height: 460px; overflow-y: auto; }
+  .empty { margin: auto; text-align: center; color: var(--muted); font-size: 12.5px; padding: 18px 10px;
+           border: 1.5px dashed var(--line); border-radius: 10px; width: 100%; }
+  .rest { color: var(--muted); font-size: 12px; text-align: center; padding: 6px; border-radius: 8px;
+          background: color-mix(in srgb, var(--c) 8%, transparent); }
+
+  .chip { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 7px; border-radius: 10px;
+          background: var(--panel-2); border: 1px solid var(--line); cursor: grab; user-select: none; position: relative;
+          transition: border-color .12s, transform .12s, opacity .12s; }
+  .chip:hover { border-color: var(--muted); }
+  .chip.dragging { opacity: .35; }
+  .chip:active { cursor: grabbing; }
+  .chip.flash { animation: flash .8s; }
+  @keyframes flash { from { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); } }
+  .avatar { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; flex: none;
+            font-weight: 700; font-size: 13px; color: #fff; text-transform: uppercase; }
+  .chip .txt { min-width: 0; flex: 1; }
+  .chip .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .chip .pt { font: 11px ui-monospace, monospace; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+  .moves { display: flex; gap: 3px; opacity: 0; transition: opacity .12s; }
+  .chip:hover .moves, .chip:focus-within .moves, .chip:focus .moves { opacity: 1; }
+  .moves button { width: 22px; height: 22px; padding: 0; border-radius: 6px; font-size: 11px; font-weight: 700; border: 0;
+                  color: var(--c); background: color-mix(in srgb, var(--c) 16%, transparent); }
+  .moves button:hover { background: color-mix(in srgb, var(--c) 32%, transparent); }
+  .moves [data-to=direct] { --c: var(--direct); } .moves [data-to=happ] { --c: var(--happ); }
+  .moves [data-to=netbird] { --c: var(--netbird); } .moves [data-to=default] { --c: var(--muted); }
+
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; margin-top: 14px;
+           transition: border-color .15s; }
+  .panel.over { border-color: var(--accent); }
+  .tray { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px; margin-top: 12px;
+          max-height: 300px; overflow: auto; padding: 2px; }
+  .tray .chip .pt { display: none; }
+  #search { flex: 1; min-width: 200px; max-width: 360px; }
+  .checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; margin-top: 12px; }
+  .check { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: var(--panel-2);
+           border: 1px solid var(--line); }
+  .check .dot { margin-top: 6px; }
+  .check b { font-weight: 600; display: block; }
+  .steps { margin: 12px 0 0; padding-left: 18px; }
+  details.panel > summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  details.panel > summary::-webkit-details-marker { display: none; }
+  details.panel > summary h2::before { content: "▸ "; } details[open].panel > summary h2::before { content: "▾ "; }
+  .log { margin-top: 10px; font: 12px ui-monospace, monospace; color: var(--muted); max-height: 220px; overflow: auto; }
   .log div.hit { color: var(--ok); }
-  .steps { margin: 10px 0 0; padding-left: 18px; }
-  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--bad);
-           color: #fff; padding: 8px 14px; border-radius: 8px; display: none; max-width: 90vw; }
-  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; }
-  .seg button { border: 0; border-radius: 6px; padding: 6px 14px; }
-  .seg button.on { background: var(--accent); color: var(--accent-ink); font-weight: 600; cursor: default; }
-  .layer.current { border-color: var(--accent); }
   .bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 10px; }
   .bar i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(20px); opacity: 0; pointer-events: none;
+           background: var(--panel-2); border: 1px solid var(--line); color: var(--text); padding: 10px 16px; border-radius: 12px;
+           max-width: min(640px, 92vw); box-shadow: 0 10px 30px rgba(0,0,0,.3); transition: .2s; }
+  .toast.show { opacity: 1; transform: translateX(-50%); }
+  .toast.err { border-color: var(--bad); }
+  kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
 <main>
   <header>
-    <h1>VPN и сеть</h1>
+    <div>
+      <h1>Сеть</h1>
+      <div id="summary" class="muted small">Проверяю…</div>
+    </div>
     <div class="row">
+      <label class="kill" title="Kill switch: если выход приложения недоступен, его трафик никуда не идёт">
+        <span><b>Kill switch</b> <span id="killstate" class="muted small"></span></span>
+        <span class="switch"><input type="checkbox" id="protection"><span></span></span>
+      </label>
       <button id="check">Проверить</button>
-      <button id="repair" class="primary">Починить сеть</button>
+      <button id="repair" class="primary">Починить</button>
     </div>
   </header>
 
-  <section>
-    <h2>Состояние</h2>
-    <div class="layers" id="layers"></div>
+  <div class="board" id="board"></div>
+
+  <section class="panel" id="traypanel">
+    <div class="row spread">
+      <div>
+        <h2>Запущенные приложения</h2>
+        <div class="muted small" id="traynote"></div>
+      </div>
+      <div class="row" style="flex:1; justify-content:flex-end">
+        <input type="search" id="search" placeholder="Поиск: имя или путь  ( / )" autocomplete="off">
+        <button id="reload" class="ghost" title="Обновить список">↻</button>
+      </div>
+    </div>
+    <div class="tray" id="tray"></div>
+    <button id="more" class="ghost small" style="margin-top:6px" hidden></button>
+    <div class="muted small" style="margin-top:10px">Наведи на приложение и нажми цветную кнопку, или выдели его и нажми <kbd>D</kbd> напрямую · <kbd>H</kbd> Happ · <kbd>N</kbd> NetBird · <kbd>0</kbd> по умолчанию. Программы нет в списке — запусти её и нажми ↻. Роутер различает приложения по файлу программы: у двух профилей одного браузера маршрут общий, поэтому каждому маршруту — свой браузер.</div>
+  </section>
+
+  <section class="panel">
+    <div class="row spread"><h2>Проверки</h2><span class="muted small" id="checked"></span></div>
+    <div class="checks" id="checks"></div>
     <ul class="steps" id="steps" hidden></ul>
   </section>
 
-  <section>
-    <div class="row spread">
-      <div>
-        <h2 style="margin-bottom:4px">Защита</h2>
-        <div class="muted small">Всё, кроме исключений, идёт через VPN; без VPN — не идёт никуда.</div>
-      </div>
-      <label class="switch" title="Защита"><input type="checkbox" id="protection"><span></span></label>
-    </div>
-  </section>
-
-  <section>
-    <div class="row spread">
-      <div>
-        <h2 style="margin-bottom:4px">VPN-клиент</h2>
-        <div class="muted small">Через кого идёт всё, кроме исключений. Сначала проверяю, что новый клиент выводит в интернет; если нет — остаюсь на текущем. Переключение рвёт открытые соединения на пару секунд.</div>
-      </div>
-      <div class="seg" id="upstream"></div>
-    </div>
-  </section>
-
-  <section>
-    <div class="row spread">
-      <h2 style="margin:0">Без VPN · <span id="count">0</span></h2>
-      <button id="add">Добавить приложение</button>
-    </div>
-    <div class="muted small" style="margin:6px 0 10px">Применяется сразу, сеть не перезапускается.</div>
-    <div class="picker" id="picker">
-      <input type="search" id="search" placeholder="Запущенные программы — начни печатать название">
-      <ul class="list" id="procs"></ul>
-    </div>
-    <ul class="list" id="exceptions"></ul>
-  </section>
-
-  <section>
-    <div class="row spread">
-      <h2 style="margin:0">zapret · обход DPI для Discord, YouTube и других исключений</h2>
-      <span id="zstate" class="small"></span>
-    </div>
+  <details class="panel" id="zpanel">
+    <summary><h2>zapret · обход DPI для прямых приложений</h2><span id="zstate" class="small"></span></summary>
     <div class="row" style="margin-top:12px">
       <label class="small muted">Основная (Discord и остальное)</label><select id="strategy"></select>
       <label class="small muted">YouTube</label><select id="ytstrategy"></select>
-      <label class="row small" style="gap:6px"><label class="switch"><input type="checkbox" id="game"><span></span></label>игровые порты</label>
+      <label class="row small" style="gap:6px"><span class="switch"><input type="checkbox" id="game"><span></span></span>игровые порты</label>
     </div>
     <div class="row" style="margin-top:12px">
       <button class="primary tune" data-target="discord">Подобрать: Discord</button>
@@ -146,25 +198,21 @@
       <button id="zrestart">Перезапустить</button>
       <button id="zstop" class="danger">Остановить</button>
     </div>
-    <div class="muted small" style="margin-top:8px">Discord и YouTube подбираются отдельно и работают одновременно: у YouTube свой профиль, его берём из «YouTube»-стратегии, остальное — из основной. Подбор оставляет первую стратегию, которая дважды подряд проходит все проверки. Discord: хосты и голосовые серверы из лога Discord (соединение не должно замерзать после ~16 КБ). YouTube — как в Chromium, сначала QUIC, потом TCP: страница видео, превью и 8 МБ настоящего видео со скоростью от 1 МБ/с. Подбор запускается сам, если в звонке отваливается голос или YouTube раз в полчаса не проходит проверку.</div>
+    <div class="muted small" style="margin-top:8px">Discord и YouTube подбираются отдельно и работают одновременно: у YouTube свой профиль, остальное — из основной стратегии. Подбор оставляет первую стратегию, которая дважды подряд проходит все проверки. Discord: хосты и голосовые серверы из его лога (соединение не должно замерзать после ~16 КБ). YouTube — как Chromium, сначала QUIC, потом TCP: страница, превью и 8 МБ видео от 1 МБ/с. Подбор запускается сам, если в звонке отваливается голос или YouTube раз в полчаса не проходит проверку.</div>
     <div class="bar" id="tunebar" hidden><i></i></div>
     <div class="log" id="tunelog"></div>
-  </section>
+  </details>
 </main>
 <div class="toast" id="toast"></div>
 <script>
 const TOKEN = '__TOKEN__';
 const $ = id => document.getElementById(id);
-const LAYERS = [
-  ['direct', 'Интернет', 'напрямую, без VPN'],
-  ['happ', 'Happ', 'SOCKS 127.0.0.1:10808'],
-  ['netbird', 'NetBird', 'SOCKS 127.0.0.1:1080'],
-  ['vpn', 'VPN', 'весь трафик через роутер'],
-  ['discord', 'Discord', 'напрямую через zapret'],
-  ['youtube', 'YouTube', 'напрямую через zapret'],
-  ['tailscale', 'Tailscale', ''],
-];
-let state = null, procs = [];
+const ROUTES = {
+  direct:  {name: 'Напрямую', glyph: '↗', sub: 'провайдер, zapret'},
+  happ:    {name: 'Happ',     glyph: 'H', sub: 'SOCKS 127.0.0.1:10808'},
+  netbird: {name: 'NetBird',  glyph: 'N', sub: 'SOCKS 127.0.0.1:1080'},
+};
+let state = null, health = null, nb = null, procs = [], dragged = null;
 
 async function api(path, body) {
   const res = await fetch(path, {
@@ -176,9 +224,9 @@ async function api(path, body) {
   if (!res.ok) throw new Error(data.error || res.status);
   return data;
 }
-function toast(msg) {
-  const t = $('toast'); t.textContent = msg; t.style.display = 'block';
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.style.display = 'none', 5000);
+function toast(msg, err = true) {
+  const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.className = 'toast', err ? 7000 : 2500);
 }
 async function act(button, fn) {
   if (button) button.disabled = true;
@@ -186,49 +234,176 @@ async function act(button, fn) {
 }
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
-  Object.assign(e, attrs);
-  for (const c of children) e.append(c);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'dataset') Object.assign(e.dataset, v);
+    else if (k === 'style') e.setAttribute('style', v);
+    else if (k in e) e[k] = v; else e.setAttribute(k, v);
+  }
+  for (const c of children) if (c != null && c !== false) e.append(c);
   return e;
 }
+const flag = cc => cc && /^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(...[...cc].map(c => 0x1F1A5 + c.charCodeAt(0))) : '🌐';
+function hue(s) { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
+function routeOf(path) {
+  for (const [r, apps] of Object.entries(state.routes)) if (apps.some(a => a.path === path)) return r;
+  return 'default';
+}
+const defaultName = () => ROUTES[state.upstream].name;
+function left(iso) {
+  const days = (new Date(iso) - Date.now()) / 864e5;
+  return days < 1 ? Math.max(0, Math.round(days * 24)) + ' ч' : Math.round(days) + ' дн.';
+}
+const short = p => p.split('/').filter(Boolean).pop().replace('*', '');
 
-function renderLayers(h) {
-  const clients = state ? state.upstreams : [];
-  const shown = LAYERS.filter(([key]) => h ? key in h : !clients.some(u => u.id === key && !u.installed));
-  $('layers').replaceChildren(...shown.map(([key, title, note]) => {
-    const r = h && h[key];
-    const active = state && key === state.upstream;
-    if (key === 'vpn' && state) note = 'весь трафик через ' + clients.find(u => u.id === state.upstream).name;
-    const cls = !h ? 'pending' : r.ok ? 'ok' : 'bad';
-    let detail = note;
-    if (r) {
-      if (key === 'tailscale' || key === 'discord' || key === 'youtube') detail = r.detail + (key === 'discord' ? ' хостов' : '');
-      else if (r.ok) detail = `${r.detail} · ${r.ms} мс`;
-      else detail = 'не отвечает';
-    }
-    return el('div', {className: 'layer ' + cls + (active ? ' current' : '')},
-      el('b', {}, el('span', {className: 'dot'}), title + (active ? ' · выбран' : '')),
-      el('span', {className: 'muted small'}, detail));
-  }));
+/* ---------- app chips ---------- */
+function chip(a, current) {
+  const moves = [...Object.keys(ROUTES), 'default'].filter(r => r !== current).map(r =>
+    el('button', {textContent: r === 'default' ? '×' : ROUTES[r].glyph, dataset: {to: r}, tabIndex: -1,
+                  title: r === 'default' ? 'Убрать: пойдёт по умолчанию (' + defaultName() + ')' : 'Перенести: ' + ROUTES[r].name,
+                  onclick: e => { e.stopPropagation(); move(a.path, r); }}));
+  const c = el('div', {className: 'chip', draggable: true, tabIndex: 0, title: a.path, dataset: {path: a.path}},
+    el('span', {className: 'avatar', textContent: (a.name.replace(/[^\p{L}\p{N}]/gu, '')[0] || '?'),
+                style: 'background: hsl(' + hue(a.name) + ' 45% 42%)'}),
+    el('div', {className: 'txt'}, el('div', {className: 'nm', textContent: a.name}), el('div', {className: 'pt', textContent: '\u200E' + a.path + '\u200E'})),
+    el('div', {className: 'moves'}, ...moves));
+  c.addEventListener('dragstart', e => { dragged = a.path; c.classList.add('dragging'); e.dataTransfer.setData('text/plain', a.path); e.dataTransfer.effectAllowed = 'move'; });
+  c.addEventListener('dragend', () => { dragged = null; c.classList.remove('dragging'); });
+  c.addEventListener('keydown', e => {
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const to = {d: 'direct', 'в': 'direct', h: 'happ', 'р': 'happ', n: 'netbird', 'т': 'netbird', '0': 'default', Delete: 'default', Backspace: 'default'}[key];
+    if (to && to !== current) { e.preventDefault(); move(a.path, to); }
+  });
+  return c;
+}
+async function move(path, route) {
+  if (routeOf(path) === route) return;
+  try {
+    render(await api('/api/route', {path, route}));
+    procs = await api('/api/processes'); renderTray();
+    const where = route === 'default' ? 'по умолчанию (' + defaultName() + ')' : ROUTES[route].name;
+    toast(short(path) + ' → ' + where + '. Новые соединения уже идут туда.', false);
+    requestAnimationFrame(() => {
+      const c = document.querySelector('.chip[data-path="' + CSS.escape(path) + '"]');
+      if (c) { c.classList.add('flash'); c.focus({preventScroll: true}); }
+    });
+  } catch (e) { toast(e.message); }
+}
+function dropzone(node, route) {
+  node.addEventListener('dragover', e => { if (dragged) { e.preventDefault(); node.classList.add('over'); } });
+  node.addEventListener('dragleave', e => { if (!node.contains(e.relatedTarget)) node.classList.remove('over'); });
+  node.addEventListener('drop', e => { e.preventDefault(); node.classList.remove('over'); const p = e.dataTransfer.getData('text/plain'); if (p) move(p, route); });
 }
 
+/* ---------- lanes ---------- */
+function exitLine(r) {
+  if (!health) return el('div', {className: 'exit'}, el('span', {className: 'dot pending'}), el('span', {className: 'muted', textContent: 'проверяю выход…'}));
+  if (!r) return el('div', {className: 'exit'}, el('span', {className: 'muted', textContent: 'не установлен'}));
+  if (!r.ok) return el('div', {className: 'exit'}, el('span', {className: 'dot bad'}), el('span', {className: 'bad', textContent: 'нет выхода в интернет'}));
+  return el('div', {className: 'exit'}, el('span', {className: 'flag', textContent: flag(r.country)}),
+    el('span', {className: 'place', textContent: [r.city, r.country].filter(Boolean).join(', ') || r.ip}));
+}
+function lane(route) {
+  const R = ROUTES[route], isVpn = route !== 'direct';
+  const r = health && health[route];
+  const u = isVpn && state.upstreams.find(x => x.id === route);
+  const isDefault = route === state.upstream;
+  const head = el('div', {className: 'lane-head'},
+    el('div', {className: 'lane-title'},
+      el('h3', {}, el('span', {className: 'glyph', textContent: R.glyph}), R.name),
+      isDefault ? el('span', {className: 'badge', title: 'Сюда идёт всё, что не перенесено в другие колонки', textContent: 'по умолчанию'})
+      : isVpn && u && u.installed ? el('button', {className: 'make-default', textContent: 'сделать основным',
+          title: 'Всё остальное пойдёт через ' + R.name + '. Сначала проверю выход; открытые соединения моргнут на пару секунд.',
+          onclick: e => switchDefault(e.target, route)}) : null),
+    exitLine(r),
+    el('div', {className: 'meta'},
+      el('span', {className: 'mono', textContent: r && r.ok ? r.ip : R.sub}),
+      r && r.ok ? el('span', {textContent: r.ms + ' мс'}) : null,
+      r && r.ok && r.org ? el('span', {textContent: r.org}) : null),
+    extra(route));
+  const apps = state.routes[route] || [];
+  const drop = el('div', {className: 'drop'}, ...apps.map(a => chip(a, route)),
+    isDefault ? el('div', {className: 'rest', textContent: '+ всё остальное'}) : null,
+    !apps.length && !isDefault ? el('div', {className: 'empty', textContent: 'Перетащи сюда приложение'}) : null);
+  const node = el('section', {className: 'lane' + (isDefault ? ' default' : ''), dataset: {route}}, head, drop);
+  dropzone(node, route);
+  return node;
+}
+function extra(route) {
+  const box = el('div', {className: 'extra'});
+  if (route === 'direct') {
+    box.append(el('div', {className: 'kv'}, el('span', {textContent: 'zapret'}),
+      el('b', {}, el('span', {className: 'dot ' + (state.zapret ? 'ok' : 'bad')}), ' ' + (state.zapret ? 'работает' : 'остановлен'))));
+    if (health && health.discord) box.append(el('div', {className: 'kv'}, el('span', {textContent: 'Discord · YouTube'}),
+      el('b', {textContent: health.discord.detail + ' · ' + (health.youtube.ok ? 'ок' : 'не открывается')})));
+  }
+  if (route === 'netbird') {
+    if (!nb) box.append(el('div', {className: 'muted', textContent: 'читаю состояние NetBird…'}));
+    else if (!nb.installed) box.append(el('div', {className: 'muted', textContent: 'NetBird не установлен'}));
+    else if (nb.error || nb.status !== 'Connected') box.append(el('div', {className: 'hint',
+      textContent: ['NeedsLogin', 'SessionExpired', 'LoginFailed'].includes(nb.status) ? 'Нужен вход: netbird up --management-url <сервер>'
+                   : 'NetBird: ' + (nb.status || nb.error || 'служба не запущена')}));
+    else {
+      const sel = el('select', {title: 'Выходной узел NetBird: через него идёт интернет этой колонки'},
+        ...nb.exits.map(x => el('option', {value: x.id, textContent: 'выход: ' + x.id, selected: x.selected})));
+      if (!nb.exits.some(x => x.selected)) sel.prepend(el('option', {value: '', textContent: 'выходной узел не выбран', selected: true}));
+      sel.onchange = () => act(sel, async () => { nb = await api('/api/netbird/exit', {id: sel.value}); toast('Выходной узел NetBird: ' + sel.value, false); recheck(); });
+      box.append(sel,
+        el('div', {className: 'kv'}, el('span', {textContent: 'узлы'}), el('b', {textContent: nb.peers + ' из ' + nb.peers_total + ' на связи'})),
+        el('div', {className: 'kv'}, el('span', {textContent: 'вход истекает'}), el('b', {textContent: nb.expires ? 'через ' + left(nb.expires) : '—'})));
+      if (nb.expires && (new Date(nb.expires) - Date.now()) < 2 * 864e5) box.append(el('div', {className: 'hint', textContent: 'Скоро истечёт: выполни netbird up'}));
+    }
+  }
+  return box;
+}
+function renderBoard() { if (state) $('board').replaceChildren(...Object.keys(ROUTES).map(lane)); }
+
+/* ---------- tray ---------- */
+let showAll = false;
+function renderTray() {
+  const q = $('search').value.trim().toLowerCase();
+  const found = procs.filter(p => !q || p.path.toLowerCase().includes(q));
+  const background = found.filter(p => !p.app).length;
+  const shown = q || showAll ? found : found.filter(p => p.app);
+  $('more').hidden = !background || !!q;
+  $('more').textContent = showAll ? 'Скрыть фоновые процессы' : 'Ещё фоновые процессы: ' + background;
+  $('tray').replaceChildren(...shown.slice(0, 200).map(p => chip(p, 'default')));
+  if (!shown.length) $('tray').append(el('div', {className: 'muted small', textContent: q ? 'Ничего не нашлось' : 'Пусто'}));
+  if (state) $('traynote').textContent = 'Идут по умолчанию — через ' + defaultName() + '. Перетащи в колонку (или обратно сюда): применяется сразу, сеть не перезапускается.';
+}
+
+/* ---------- checks ---------- */
+const CHECKS = [
+  ['vpn', 'Роутер', r => r.ok ? 'по умолчанию выходит: ' + flag(r.country) + ' ' + r.ip : 'приложения не выходят в интернет'],
+  ['discord', 'Discord', r => r.detail + ' хостов напрямую'],
+  ['youtube', 'YouTube', r => r.detail],
+  ['tailscale', 'Tailscale', r => r.detail],
+];
+function renderChecks() {
+  $('checks').replaceChildren(...CHECKS.map(([k, title, fmt]) => {
+    const r = health && health[k];
+    return el('div', {className: 'check'}, el('span', {className: 'dot ' + (!health ? 'pending' : r && r.ok ? 'ok' : 'bad')}),
+      el('div', {}, el('b', {textContent: title}), el('span', {className: 'muted small', textContent: r ? fmt(r) : '…'})));
+  }));
+}
+function renderSummary() {
+  if (!state) return;
+  const on = state.guard && state.router;
+  $('killstate').textContent = on ? 'вкл' : 'выкл';
+  const n = Object.values(state.routes).reduce((s, a) => s + a.length, 0);
+  let line = 'По умолчанию: ' + defaultName() + ' · приложений с маршрутом: ' + n;
+  if (!on) line = 'Kill switch выключен: весь интернет идёт напрямую, маршруты не действуют';
+  else if (health) {
+    const bad = ['direct', 'happ', 'netbird', 'vpn'].filter(k => health[k] && !health[k].ok).map(k => k === 'vpn' ? 'роутер' : ROUTES[k].name);
+    line += bad.length ? ' · не работает: ' + bad.join(', ') : ' · все выходы работают';
+  }
+  $('summary').textContent = line;
+}
+
+/* ---------- render ---------- */
 function render(s) {
   state = s;
   $('protection').checked = s.guard && s.router;
-  $('upstream').replaceChildren(...s.upstreams.map(u => el('button', {
-    textContent: u.name, className: u.id === s.upstream ? 'on' : '', disabled: !u.installed,
-    title: u.installed ? `SOCKS 127.0.0.1:${u.port}` : 'не установлен',
-    onclick: e => u.id !== state.upstream && act(e.target, async () => {
-      // The server checks the new client first and rolls back if the router cannot get out.
-      renderLayers(null);
-      e.target.textContent = u.name + '…';
-      try { render(await api('/api/upstream', {upstream: u.id})); }
-      finally { await refresh(); await check(); }
-    })})));
-  $('count').textContent = s.exceptions.length;
-  $('exceptions').replaceChildren(...s.exceptions.map(x => el('li', {},
-    el('div', {}, el('div', {}, x.name), el('div', {className: 'path'}, x.path)),
-    el('button', {className: 'link', title: 'Убрать', textContent: '✕',
-                  onclick: e => act(e.target, async () => render(await api('/api/exceptions/remove', {path: x.path})))}))));
+  renderBoard(); renderSummary(); renderTray();
   const sel = $('strategy');
   sel.replaceChildren(...s.strategies.map(n => el('option', {value: n, textContent: n.replace(/\.bat$/, '')})));
   sel.value = s.strategy;
@@ -236,14 +411,13 @@ function render(s) {
   yt.replaceChildren(el('option', {value: '', textContent: 'как у основной'}),
     ...s.youtube_strategies.map(n => el('option', {value: n, textContent: n.replace(/\.bat$/, '')})));
   yt.value = s.youtube || '';
-  yt.title = s.youtube_tuned ? `подобрана ${s.youtube_tuned}, ${(s.youtube_speed / 1e6).toFixed(1)} МБ/с` : '';
+  yt.title = s.youtube_tuned ? 'подобрана ' + s.youtube_tuned + ', ' + (s.youtube_speed / 1e6).toFixed(1) + ' МБ/с' : '';
   $('game').checked = s.game_filter;
-  $('zstate').innerHTML = `<span class="dot ${s.zapret ? 'ok' : 'bad'}"></span>${s.zapret ? 'работает' : 'остановлен'}`;
+  $('zstate').replaceChildren(el('span', {className: 'dot ' + (s.zapret ? 'ok' : 'bad')}), ' ' + (s.zapret ? 'работает' : 'остановлен'));
   $('zstop').textContent = s.zapret ? 'Остановить' : 'Запустить';
   renderTune(s.tune);
   follow(s.tune);
 }
-
 function renderTune(t) {
   for (const b of document.querySelectorAll('.tune')) {
     b.disabled = t.running;
@@ -253,63 +427,70 @@ function renderTune(t) {
   const last = t.log[t.log.length - 1];
   $('tunebar').firstElementChild.style.width = last ? (100 * last.index / last.total) + '%' : '0';
   const who = x => x === 'youtube' ? 'YouTube' : 'Discord';
-  const speed = v => `${(v / 1e6).toFixed(1)} МБ/с`;
+  const speed = v => (v / 1e6).toFixed(1) + ' МБ/с';
   const lines = t.log.map(p => el('div', {className: p.ok === p.of ? 'hit' : ''},
-    `${who(p.target)} · ${p.strategy.replace(/\.bat$/, '')}: ${p.ok}/${p.of}`
-    + (p.voice ? `, голос ${p.voice}` : '') + ('speed' in p ? `, ${speed(p.speed)}${p.transport ? ' ' + p.transport : ''}` : '')));
+    who(p.target) + ' · ' + p.strategy.replace(/\.bat$/, '') + ': ' + p.ok + '/' + p.of
+    + (p.voice ? ', голос ' + p.voice : '') + ('speed' in p ? ', ' + speed(p.speed) + (p.transport ? ' ' + p.transport : '') : '')));
   if (t.reason) lines.unshift(el('div', {className: 'muted'}, t.reason));
   for (const r of t.result || []) lines.push(el('div', {className: r.ok === r.of ? 'hit' : ''},
-    `${who(r.target)}: выбрана ${r.strategy.replace(/\.bat$/, '')} (${r.ok}/${r.of}`
-    + ('speed' in r ? `, ${speed(r.speed)}` : '') + ')' + (r.ok === r.of ? '' : ' — полностью рабочей нет')));
+    who(r.target) + ': выбрана ' + r.strategy.replace(/\.bat$/, '') + ' (' + r.ok + '/' + r.of
+    + ('speed' in r ? ', ' + speed(r.speed) : '') + ')' + (r.ok === r.of ? '' : ' — полностью рабочей нет')));
   if (t.error) lines.push(el('div', {}, 'Ошибка: ' + t.error));
   $('tunelog').replaceChildren(...lines);
+  if (t.running) $('zpanel').open = true;
 }
 
 async function refresh() { render(await api('/api/status')); }
-async function check() {
-  renderLayers(null);
-  renderLayers(await api('/api/health'));
+async function loadProcs() { procs = await api('/api/processes'); renderTray(); }
+async function loadNetbird() {
+  try { nb = await api('/api/netbird'); } catch (e) { nb = {installed: true, error: e.message}; }
+  renderBoard();
+}
+async function recheck() {
+  health = null; renderBoard(); renderChecks(); renderSummary();
+  health = await api('/api/health');
+  renderBoard(); renderChecks(); renderSummary();
+  $('checked').textContent = 'проверено в ' + new Date().toLocaleTimeString('ru', {hour: '2-digit', minute: '2-digit'});
+}
+async function switchDefault(button, route) {
+  await act(button, async () => {
+    button.textContent = 'проверяю…';
+    health = null; renderChecks();
+    try { render(await api('/api/upstream', {upstream: route})); toast('По умолчанию теперь ' + ROUTES[route].name, false); }
+    finally { await refresh(); await recheck(); }
+  });
 }
 
-$('check').onclick = e => act(e.target, check);
+$('check').onclick = e => act(e.target, () => Promise.all([recheck(), loadNetbird(), loadProcs()]));
 $('repair').onclick = e => act(e.target, async () => {
-  renderLayers(null);
+  health = null; renderBoard(); renderChecks();
   const r = await api('/api/repair', {});
-  renderLayers(r.health);
+  health = r.health; renderBoard(); renderChecks(); renderSummary();
   $('steps').hidden = false;
   $('steps').replaceChildren(...r.steps.map(s => el('li', {}, s)));
   await refresh();
 });
 $('protection').onchange = e => act(e.target, async () => {
-  if (!e.target.checked && !confirm('Выключить защиту? Весь интернет пойдёт напрямую, без VPN.')) {
+  if (!e.target.checked && !confirm('Выключить kill switch? Весь интернет пойдёт напрямую, без VPN; маршруты приложений перестанут действовать.')) {
     e.target.checked = true; return;
   }
   render(await api('/api/protection', {on: e.target.checked}));
 });
-$('add').onclick = e => act(e.target, async () => {
-  const picker = $('picker');
-  if (picker.classList.toggle('open')) {
-    procs = await api('/api/processes');
-    $('search').value = ''; renderProcs(); $('search').focus();
-  }
-});
-function renderProcs() {
-  const q = $('search').value.trim().toLowerCase();
-  $('procs').replaceChildren(...procs.filter(p => !q || p.path.toLowerCase().includes(q)).slice(0, 80).map(p =>
-    el('li', {onclick: () => act(null, async () => {
-      render(await api('/api/exceptions/add', {path: p.path}));
-      procs = procs.filter(x => x.path !== p.path); renderProcs();
-    })}, el('div', {}, el('div', {}, p.name), el('div', {className: 'path'}, p.path)), el('span', {className: 'muted'}, '+'))));
-}
-$('search').oninput = renderProcs;
+$('search').oninput = renderTray;
+$('more').onclick = () => { showAll = !showAll; renderTray(); };
+$('reload').onclick = e => act(e.target, loadProcs);
+dropzone($('traypanel'), 'default');
 $('strategy').onchange = e => act(e.target, async () => render(await api('/api/zapret/strategy', {strategy: e.target.value})));
 $('game').onchange = e => act(e.target, async () => render(await api('/api/zapret/strategy', {game_filter: e.target.checked})));
 $('zrestart').onclick = e => act(e.target, async () => render(await api('/api/zapret', {action: 'restart'})));
 $('zstop').onclick = e => act(e.target, async () => render(await api('/api/zapret', {action: state.zapret ? 'stop' : 'start'})));
 $('ytstrategy').onchange = e => act(e.target, async () => render(await api('/api/zapret/strategy', {youtube: e.target.value || null})));
 for (const b of document.querySelectorAll('.tune')) b.dataset.label = b.textContent;
-for (const b of document.querySelectorAll('.tune')) b.onclick = e => act(e.target, async () => {
+for (const b of document.querySelectorAll('.tune')) b.onclick = () => act(b, async () => {
   render(await api('/api/zapret/tune', {target: b.dataset.target}));
+});
+document.addEventListener('keydown', e => {
+  if (e.key === '/' && document.activeElement !== $('search')) { e.preventDefault(); $('search').focus(); }
 });
 // Follow a tune while it runs, also one the watchers started before the page was opened.
 let poll = null;
@@ -318,11 +499,12 @@ function follow(t) {
   poll = setInterval(async () => {
     const s = await api('/api/status');
     render(s);
-    if (!s.tune.running) { clearInterval(poll); poll = null; check(); }
+    if (!s.tune.running) { clearInterval(poll); poll = null; recheck(); }
   }, 1000);
 }
 
-refresh().then(check).catch(e => toast(e.message));
+renderChecks();
+refresh().then(() => Promise.all([loadProcs(), loadNetbird(), recheck()])).catch(e => toast(e.message));
 </script>
 </body>
 </html>

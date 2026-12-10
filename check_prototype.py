@@ -15,7 +15,8 @@ import sys
 import tempfile
 import time
 
-from omarchy_router import GUARD_NFT, MARK, app, config, load, rule_set, rules_path, save, validate
+from omarchy_router import (GUARD_NFT, MARK, app, config, load, load_routes, pinned_rules_path, rule_set,
+                            rules_path, save, set_route, validate)
 
 HERE = Path(__file__).resolve()
 
@@ -143,7 +144,7 @@ def isolated(binary):
             run(*remote, 'link', 'set', 'lo', 'up')
             run(*remote, 'link', 'set', 'peer0', 'up')
             run('ip', 'link', 'set', 'wan0', 'up')
-            for address in ['198.18.0.1/24', '198.18.0.3/24', '10.25.0.1/24', '2001:db8:1::1/64']:
+            for address in ['198.18.0.1/24', '198.18.0.3/24', '198.18.0.4/24', '10.25.0.1/24', '2001:db8:1::1/64']:
                 run('ip', 'addr', 'add', address, 'dev', 'wan0')
             # Proxy-only source address: deprecated, so plain sockets never pick it on their own.
             run('ip', 'addr', 'add', '2001:db8:1::3/64', 'dev', 'wan0', 'preferred_lft', '0')
@@ -177,8 +178,22 @@ def isolated(binary):
                                'routing_mark': MARK}],
             }, 'proxy')
             wait_port(10808, proxy)
+            # The second client (NetBird's SOCKS on 1080) leaves from its own address.
+            second = start(proxy_binary, {
+                'inbounds': [{'type': 'mixed', 'listen': '127.0.0.1', 'listen_port': 1080}],
+                'outbounds': [{'type': 'direct', 'inet4_bind_address': '198.18.0.4',
+                               'bind_interface': 'wan0', 'routing_mark': MARK}],
+            }, 'second')
+            wait_port(1080, second)
+            pinned = str(tmp / 'pinned-python')
+            shutil.copy2(sys.executable, pinned)
             save([], state)  # the exception is added below while running: no restart
-            document = config(rules_path(state), core=core, dns='203.0.113.2', dns_type='udp', core_dns='203.0.113.2')  # the fake upstream speaks plain UDP
+            set_route(direct, 'netbird', state)  # one list per app: moving it on drops it here
+            assert load_routes(state)['netbird'] == [direct]
+            set_route(direct, 'default', state)
+            assert load_routes(state) == {'direct': [], 'happ': [], 'netbird': []}
+            document = config(rules_path(state), core=core, dns='203.0.113.2', dns_type='udp', core_dns='203.0.113.2',  # the fake upstream speaks plain UDP
+                              pinned={'netbird': pinned_rules_path(state, 'netbird')})
             document['log']['level'] = 'debug'
             document['dns']['disable_cache'] = True  # a cached answer would hide which server replied
             router = start(binary, document, 'router')
@@ -215,6 +230,22 @@ def isolated(binary):
             result = request(sys.executable, '203.0.113.2', 'dns')
             assert result.stdout.strip() == '203.0.113.53', (result.stderr, result.stdout)
             print('PASS: exact executable bypass, default SOCKS, TCP + UDP, IPv4 + IPv6, hijacked DNS', flush=True)
+            set_route(pinned, 'netbird', state)
+            for _ in range(50):
+                if request(pinned, '203.0.113.2', 'tcp').stdout.strip() == '198.18.0.4':
+                    break
+                time.sleep(.1)
+            else:
+                raise AssertionError('rules-netbird.json was not reloaded')
+            for protocol in ['tcp', 'udp']:
+                assert request(pinned, '203.0.113.2', protocol).stdout.strip() == '198.18.0.4', protocol
+            assert request(pinned, '203.0.113.2', 'dns').stdout.strip() == '203.0.113.53'
+            assert request(sys.executable, '203.0.113.2', 'tcp').stdout.strip() == '198.18.0.3'
+            second.terminate()
+            second.wait(timeout=5)
+            assert request(pinned, '203.0.113.2', 'tcp').returncode != 0  # no fallback to the default
+            assert request(sys.executable, '203.0.113.2', 'tcp').stdout.strip() == '198.18.0.3'
+            print('PASS: app pinned to the second client goes through it, live; its client down → blocked', flush=True)
             proxy.terminate()
             proxy.wait(timeout=5)
             for address in ['203.0.113.2', '2001:db8:2::2']:

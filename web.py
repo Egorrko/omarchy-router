@@ -7,6 +7,7 @@ Privileged steps go through the same sudoers whitelist as the menu.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -16,7 +17,7 @@ import time
 import omarchy_router as router
 import zapret
 
-PORT = 7377
+PORT = int(os.environ.get('OMARCHY_ROUTER_WEB_PORT', 7377))  # another port: a second copy for testing
 TOKEN = secrets.token_urlsafe(24)
 PAGE = Path(__file__).resolve().parent / 'web.html'
 HOSTS = {f'127.0.0.1:{PORT}', f'localhost:{PORT}'}
@@ -43,18 +44,29 @@ def probe(argv, timeout=6):
         out = result.stdout.strip()
     except subprocess.TimeoutExpired:
         ok, out = False, ''
-    return {'ok': ok, 'ms': round((time.monotonic() - started) * 1000), 'detail': out[:80]}
+    return {'ok': ok, 'ms': round((time.monotonic() - started) * 1000), 'detail': out[:80], 'full': out}
 
 
 def installed(name):
     return Path(router.UPSTREAMS[name]['core']).exists()
 
 
+def exit_probe(argv):
+    """Where a path comes out: ip, city and country from ipinfo, for the route cards."""
+    result = probe(argv + ['https://ipinfo.io/json'])
+    try:
+        info = json.loads(result.pop('full'))
+        result.update(ip=info.get('ip'), city=info.get('city'), country=info.get('country'),
+                      org=(info.get('org') or '').split(' ', 1)[-1], detail=info.get('ip') or '')
+    except (KeyError, ValueError, TypeError):
+        result['ok'] = False
+    return result
+
+
 def socks(name):
     """The client's own SOCKS, past the router: is the VPN client itself up?"""
     port = router.UPSTREAMS[name]['port']
-    return lambda: probe(['curl', '-s', '-m', '6', '--socks5-hostname', f'127.0.0.1:{port}',
-                          'https://ipinfo.io/ip'])
+    return lambda: exit_probe(['curl', '-s', '-m', '6', '--socks5-hostname', f'127.0.0.1:{port}'])
 
 
 def health():
@@ -63,9 +75,9 @@ def health():
     direct = str(zapret.CURL_DIRECT)
     checks = {}
     threads = {  # 'direct' goes out as an exception: proves the uplink without the VPN
-        'direct': lambda: probe([direct, '-s', '-m', '6', 'https://ipinfo.io/ip']),
+        'direct': lambda: exit_probe([direct, '-s', '-m', '6']),
         **{name: socks(name) for name in router.UPSTREAMS if installed(name)},
-        'vpn': lambda: probe(curl + ['https://ipinfo.io/ip']),
+        'vpn': lambda: exit_probe(curl),
         'discord': lambda: zapret.check(),
         'youtube': zapret.youtube_pages,
         'tailscale': tailscale,
@@ -77,6 +89,9 @@ def health():
         t.start()
     for t in pool:
         t.join()
+    for c in checks.values():
+        if isinstance(c, dict):
+            c.pop('full', None)
     discord = checks['discord']
     checks['discord'] = {'ok': all(discord.values()), 'hosts': discord,
                          'detail': f'{sum(discord.values())}/{len(discord)}'}
@@ -99,7 +114,6 @@ def tailscale():
 
 
 def status():
-    paths = router.load(STATE)
     z = zapret.load(STATE)
     return {
         'guard': is_active(router.GUARD), 'router': is_active(router.ROUTER),
@@ -110,7 +124,8 @@ def status():
         'strategy': z['strategy'], 'game_filter': z['game_filter'], 'strategies': zapret.strategies(),
         'youtube': z['youtube'], 'youtube_strategies': zapret.youtube_strategies(),
         'youtube_speed': z.get('youtube_speed'), 'youtube_tuned': z.get('youtube_tuned'),
-        'exceptions': [{'path': p, 'name': name(p)} for p in paths],
+        'routes': {route: [{'path': p, 'name': name(p)} for p in apps]
+                   for route, apps in router.load_routes(STATE).items()},
         'tune': TUNE,
     }
 
@@ -119,15 +134,101 @@ def name(path):
     return Path(path.rstrip('/')).name.replace('*', '')
 
 
+def desktop_binaries():
+    """Basenames of programs that have a launcher (.desktop): the tray shows those first and folds
+    background processes (shells, dbus, helpers) away."""
+    dirs = [Path('/usr/share/applications'), Path.home() / '.local/share/applications',
+            Path('/var/lib/flatpak/exports/share/applications')]
+    names = set()
+    for d in dirs:
+        for f in d.glob('*.desktop') if d.is_dir() else []:
+            try:
+                for line in f.read_text(errors='replace').splitlines():
+                    if line.startswith(('Exec=', 'TryExec=')):
+                        words = line.split('=', 1)[1].split()
+                        words = [w for w in words if '=' not in w and w not in ('env', 'sh', '-c')]
+                        if words:
+                            names.add(Path(words[0].strip('"')).name)
+            except OSError:
+                continue
+    return names
+
+
 def processes():
-    current = set(router.load(STATE))
-    return [{'path': p, 'name': name(p)} for p in router.processes() if p not in current]
+    current = {p for apps in router.load_routes(STATE).values() for p in apps}
+    launchers = desktop_binaries()
+    rows = [{'path': p, 'name': name(p), 'app': name(p) in launchers or Path(p).parent.name == name(p)
+             or p.startswith(('/opt/', str(Path.home())))}
+            for p in router.processes() if p not in current]
+    return sorted(rows, key=lambda r: not r['app'])
 
 
-def set_exceptions(change):
+def set_route(path, route):
     with LOCK:
-        paths = router.load(STATE)
-        router.save(change(paths), STATE)   # sing-box reloads rules.json itself: no blink
+        router.set_route(path, route, STATE)   # sing-box reloads the rule-sets itself: no blink
+    return status()
+
+
+def netbird_cli(*args, timeout=8):
+    result = subprocess.run(['netbird', *args], text=True, capture_output=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or result.stdout.strip() or f'netbird {args[0]} не удалось')
+    return result.stdout
+
+
+def netbird_networks():
+    """`netbird networks ls` has no JSON: blocks of '- ID: x', 'Network: y', 'Status: Selected'."""
+    nets, cur = [], None
+    for line in netbird_cli('networks', 'ls').splitlines():
+        line = line.strip()
+        if line.startswith('- ID:'):
+            cur = {'id': line.split(':', 1)[1].strip(), 'network': None, 'domains': None, 'selected': False}
+            nets.append(cur)
+        elif cur and ':' in line:
+            key, value = (s.strip() for s in line.split(':', 1))
+            if key == 'Network':
+                cur['network'] = value
+            elif key == 'Domains':
+                cur['domains'] = value
+            elif key == 'Status':
+                cur['selected'] = value == 'Selected'
+    return nets
+
+
+def netbird_info():
+    """The NetBird card: login state, peers, session expiry, exit nodes to pick from."""
+    if not installed('netbird'):
+        return {'installed': False}
+    info = {'installed': True, 'service': is_active(router.NETBIRD)}
+    try:
+        data = json.loads(netbird_cli('status', '--json'))
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        return {**info, 'error': str(error)[:200]}
+    peers = (data.get('peers') or {}).get('details') or []
+    info.update(status=data.get('daemonStatus'), ip=(data.get('netbirdIp') or '').split('/')[0],
+                fqdn=data.get('fqdn'), expires=data.get('sessionExpiresAt'),
+                management=(data.get('management') or {}).get('url'),
+                peers=sum(p.get('status') == 'Connected' for p in peers), peers_total=len(peers))
+    try:
+        nets = netbird_networks()
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        nets = []
+    info['exits'] = [{'id': n['id'], 'selected': n['selected']} for n in nets if n['network'] in ('0.0.0.0/0', '::/0')]
+    info['routes'] = [n for n in nets if n['network'] not in ('0.0.0.0/0', '::/0')]
+    return info
+
+
+def netbird_exit(exit_id):
+    """Swap the exit node: select the new one first, then drop the others, so there is no gap.
+    Other selected networks (domain routes and the like) stay as they are."""
+    exits = [n for n in netbird_networks() if n['network'] in ('0.0.0.0/0', '::/0')]
+    if exit_id not in {n['id'] for n in exits}:
+        raise ValueError('Нет такого выходного узла')
+    netbird_cli('networks', 'select', '-a', exit_id)
+    old = [n['id'] for n in exits if n['selected'] and n['id'] != exit_id]
+    if old:
+        netbird_cli('networks', 'deselect', *old)
+    return netbird_info()
 
 
 def tune_job(target='discord', reason=None):
@@ -358,7 +459,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self.allowed():
             return
-        routes = {'/api/status': status, '/api/processes': processes, '/api/health': health}
+        routes = {'/api/status': status, '/api/processes': processes, '/api/health': health,
+                  '/api/netbird': netbird_info}
         if self.path not in routes:
             return self.send(404, {'error': 'not found'})
         self.respond(routes[self.path])
@@ -368,13 +470,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         length = int(self.headers.get('Content-Length') or 0)
         body = json.loads(self.rfile.read(length) or b'{}') if length < 65536 else {}
-        def add():
-            path = router.validate([body['path']])[0]
-            set_exceptions(lambda paths: paths + [router.app(path)])
-            return status()
-        def remove():
-            set_exceptions(lambda paths: [p for p in paths if p != body['path']])
-            return status()
         def strategy():
             with LOCK:
                 zapret.save(STATE, **{k: body[k] for k in ('strategy', 'game_filter', 'youtube')
@@ -401,7 +496,8 @@ class Handler(BaseHTTPRequestHandler):
                 TUNE['running'] = True
                 threading.Thread(target=tune_job, args=(target,), daemon=True).start()
             return status()
-        routes = {'/api/exceptions/add': add, '/api/exceptions/remove': remove,
+        routes = {'/api/route': lambda: set_route(body.get('path'), body.get('route')),
+                  '/api/netbird/exit': lambda: netbird_exit(body.get('id')),
                   '/api/upstream': lambda: set_upstream(body.get('upstream')),
                   '/api/zapret/strategy': strategy, '/api/zapret': zapret_action,
                   '/api/protection': protection, '/api/zapret/tune': tune, '/api/repair': repair}
