@@ -13,10 +13,9 @@ relays=$(awk '/udp/ && /dport=27[0-9][0-9][0-9] / && /ASSURED/ { for (i=1;i<=NF;
 echo "${relays:-none: no match running?}"
 
 echo '== raw RTT (bypassing TUN and guard), ms'
-for ip in $(echo "$relays" | awk '{print $2}') VPN_SERVER_IP; do
+for ip in $(echo "$relays" | awk '{print $2}'); do
     printf '%-16s ' "$ip"; ping -m 21330 -n -c 5 -i 0.3 -W 1 "$ip" | tail -1 | sed 's/.*= //'
 done
-echo '(VPN_SERVER_IP is the Throne server: a VPN hop costs at least that)'
 
 echo '== zapret: nft rules that queue packets, and queue counters'
 nft list ruleset | grep -n -iE 'queue|zapret' || echo 'no queue rules'
