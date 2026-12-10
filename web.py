@@ -8,6 +8,7 @@ Privileged steps go through the same sudoers whitelist as the menu.
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -52,14 +53,21 @@ def installed(name):
 
 
 def exit_probe(argv):
-    """Where a path comes out: ip, city and country from ipinfo, for the route cards."""
+    """Where a path comes out: ip, city and country from ipinfo, for the route cards. ipinfo alone
+    is not proof of a dead path (it gets blocked or rate-limited on its own), so a miss falls back
+    to a bare IP from ifconfig.me."""
     result = probe(argv + ['https://ipinfo.io/json'])
     try:
         info = json.loads(result.pop('full'))
         result.update(ip=info.get('ip'), city=info.get('city'), country=info.get('country'),
                       org=(info.get('org') or '').split(' ', 1)[-1], detail=info.get('ip') or '')
+        if result['ok'] and result['ip']:
+            return result
     except (KeyError, ValueError, TypeError):
-        result['ok'] = False
+        pass
+    result = probe(argv + ['https://ifconfig.me/ip'])
+    ip = result.pop('full')
+    result.update(ok=result['ok'] and bool(re.fullmatch(r'[0-9a-fA-F:.]+', ip)), ip=ip, detail=ip)
     return result
 
 
@@ -113,6 +121,30 @@ def tailscale():
             'detail': f'{sum(p.get("Online", False) for p in peers)} из {len(peers)} устройств онлайн'}
 
 
+def system_proxy():
+    """Happ can switch on the desktop's system proxy (GNOME settings, HTTP 127.0.0.1:10809).
+    Apps that follow it (Firefox) then talk to Happ over loopback: the router never sees their
+    traffic, so their route and the default client are ignored."""
+    def get(*key):
+        out = subprocess.run(['gsettings', 'get', *key], text=True, capture_output=True, timeout=3)
+        return out.stdout.strip().strip("'")
+    try:
+        mode = get('org.gnome.system.proxy', 'mode')
+        if mode != 'manual':
+            return {'on': False, 'mode': mode}
+        servers = [f'{kind} {host}:{get(f"org.gnome.system.proxy.{kind}", "port")}'
+                   for kind in ('http', 'https', 'socks')
+                   if (host := get(f'org.gnome.system.proxy.{kind}', 'host'))]
+        return {'on': bool(servers), 'mode': mode, 'servers': servers}
+    except (OSError, subprocess.TimeoutExpired):
+        return {'on': False, 'mode': None}
+
+
+def system_proxy_off():
+    subprocess.run(['gsettings', 'set', 'org.gnome.system.proxy', 'mode', 'none'], check=True, timeout=3)
+    return status()
+
+
 def status():
     z = zapret.load(STATE)
     return {
@@ -127,6 +159,7 @@ def status():
         'routes': {route: [{'path': p, 'name': name(p)} for p in apps]
                    for route, apps in router.load_routes(STATE).items()},
         'tune': TUNE,
+        'system_proxy': system_proxy(),
     }
 
 
@@ -498,6 +531,7 @@ class Handler(BaseHTTPRequestHandler):
             return status()
         routes = {'/api/route': lambda: set_route(body.get('path'), body.get('route')),
                   '/api/netbird/exit': lambda: netbird_exit(body.get('id')),
+                  '/api/system-proxy/off': system_proxy_off,
                   '/api/upstream': lambda: set_upstream(body.get('upstream')),
                   '/api/zapret/strategy': strategy, '/api/zapret': zapret_action,
                   '/api/protection': protection, '/api/zapret/tune': tune, '/api/repair': repair}

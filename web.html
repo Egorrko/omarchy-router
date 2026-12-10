@@ -134,6 +134,11 @@
   .log div.hit { color: var(--ok); }
   .bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 10px; }
   .bar i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+  .warn { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px;
+          padding: 12px 16px; border-radius: var(--r); border: 1px solid var(--warn);
+          background: color-mix(in srgb, var(--warn) 10%, var(--panel)); }
+  .warn[hidden] { display: none; }
+  .warn b { color: var(--warn); }
   .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(20px); opacity: 0; pointer-events: none;
            background: var(--panel-2); border: 1px solid var(--line); color: var(--text); padding: 10px 16px; border-radius: 12px;
            max-width: min(640px, 92vw); box-shadow: 0 10px 30px rgba(0,0,0,.3); transition: .2s; }
@@ -159,6 +164,12 @@
       <button id="repair" class="primary">Починить</button>
     </div>
   </header>
+
+  <div class="warn" id="proxywarn" hidden>
+    <div><b>Включён системный прокси</b> <span class="mono" id="proxyservers"></span><br>
+      <span class="small">Firefox и другие программы, которые его слушают, идут прямо в Happ мимо роутера: их маршруты не действуют. Обычно его включает Happ — выключи «Системный прокси» в настройках Happ, иначе он вернёт его при переподключении.</span></div>
+    <button id="proxyoff" class="primary">Выключить</button>
+  </div>
 
   <div class="board" id="board"></div>
 
@@ -403,6 +414,8 @@ function renderSummary() {
 function render(s) {
   state = s;
   $('protection').checked = s.guard && s.router;
+  $('proxywarn').hidden = !s.system_proxy.on;
+  $('proxyservers').textContent = (s.system_proxy.servers || []).join(', ');
   renderBoard(); renderSummary(); renderTray();
   const sel = $('strategy');
   sel.replaceChildren(...s.strategies.map(n => el('option', {value: n, textContent: n.replace(/\.bat$/, '')})));
@@ -477,6 +490,10 @@ $('protection').onchange = e => act(e.target, async () => {
   render(await api('/api/protection', {on: e.target.checked}));
 });
 $('search').oninput = renderTray;
+$('proxyoff').onclick = e => act(e.target, async () => {
+  render(await api('/api/system-proxy/off', {}));
+  toast('Системный прокси выключен. Перезапусти Firefox — тогда он пойдёт по своему маршруту.', false);
+});
 $('more').onclick = () => { showAll = !showAll; renderTray(); };
 $('reload').onclick = e => act(e.target, loadProcs);
 dropzone($('traypanel'), 'default');
